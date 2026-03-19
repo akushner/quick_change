@@ -42,7 +42,16 @@
     "dome_radius": 15.0,
     "dome_y_pct": 0.66,
     "pitch_deg": -15.0,
-    "embed_depth": 3.0
+    "embed_depth": 3.0,
+    "stem_length": 65.0,
+    "shaft_diameter": 12.0,
+    "base_diameter": 16.0,
+    "base_collar_height": 2.0,
+    "base_transition_height": 8.0,
+    "lobe_diameter": 25.0,
+    "lower_lobe_center_z": 30.0,
+    "lower_lobe_length": 14.0,
+    "tip_lobe_length": 18.0
   },
   "build": {
     "track_overshoot_y": 20.0,

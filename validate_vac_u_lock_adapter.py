@@ -69,8 +69,8 @@ def shape_metrics(shape) -> dict[str, float]:
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Validate the quick_change stem/Vac-U-Lock adapter against the "
-            "reference geometry from cq_params3.py."
+            "Validate the preserved legacy Vac-U-Lock adapter geometry against "
+            "the original cq_params3.py reference."
         )
     )
     parser.add_argument(
@@ -89,7 +89,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def run(argv: list[str] | None = None) -> int:
-    from quick_change import BuildConfig, build_vac_u_lock_adapter
+    from quick_change import BuildConfig, old_build_vac_u_lock_adapter
 
     parser = build_arg_parser()
     args = parser.parse_args(argv)
@@ -98,7 +98,7 @@ def run(argv: list[str] | None = None) -> int:
     if not reference_file.exists():
         parser.error(f"Reference file does not exist: {reference_file}")
 
-    candidate_shape = build_vac_u_lock_adapter(BuildConfig()).val()
+    candidate_shape = old_build_vac_u_lock_adapter(BuildConfig()).val()
     reference_shape = load_reference_stem_assembly(reference_file).val()
 
     candidate_metrics = shape_metrics(candidate_shape)

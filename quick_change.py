@@ -87,6 +87,15 @@ class VacULockAdapterConfig:
     dome_y_pct: float = 0.66
     pitch_deg: float = -15.0
     embed_depth: float = 3.0
+    stem_length: float = 65.0
+    shaft_diameter: float = 12.0
+    base_diameter: float = 16.0
+    base_collar_height: float = 2.0
+    base_transition_height: float = 8.0
+    lobe_diameter: float = 25.0
+    lower_lobe_center_z: float = 30.0
+    lower_lobe_length: float = 14.0
+    tip_lobe_length: float = 18.0
 
 
 @dataclass(frozen=True)
@@ -268,6 +277,47 @@ class BuildConfig:
             raise ValueError("Vac-u-lock embed_depth must be non-negative.")
         if self.vac_u_lock_adapter.weld_embed < 0:
             raise ValueError("Vac-u-lock weld_embed must be non-negative.")
+        if self.vac_u_lock_adapter.stem_length <= 0:
+            raise ValueError("Vac-u-lock stem_length must be positive.")
+        if self.vac_u_lock_adapter.shaft_diameter <= 0:
+            raise ValueError("Vac-u-lock shaft_diameter must be positive.")
+        if self.vac_u_lock_adapter.base_diameter <= 0:
+            raise ValueError("Vac-u-lock base_diameter must be positive.")
+        if self.vac_u_lock_adapter.base_diameter < self.vac_u_lock_adapter.shaft_diameter:
+            raise ValueError("Vac-u-lock base_diameter must be at least shaft_diameter.")
+        if self.vac_u_lock_adapter.base_collar_height < 0:
+            raise ValueError("Vac-u-lock base_collar_height must be non-negative.")
+        if self.vac_u_lock_adapter.base_transition_height < self.vac_u_lock_adapter.base_collar_height:
+            raise ValueError(
+                "Vac-u-lock base_transition_height must be at least base_collar_height."
+            )
+        if self.vac_u_lock_adapter.lobe_diameter <= self.vac_u_lock_adapter.shaft_diameter:
+            raise ValueError("Vac-u-lock lobe_diameter must exceed shaft_diameter.")
+        if self.vac_u_lock_adapter.lower_lobe_length <= 0:
+            raise ValueError("Vac-u-lock lower_lobe_length must be positive.")
+        if self.vac_u_lock_adapter.tip_lobe_length <= 0:
+            raise ValueError("Vac-u-lock tip_lobe_length must be positive.")
+
+        lower_lobe_start_z = (
+            self.vac_u_lock_adapter.lower_lobe_center_z
+            - (self.vac_u_lock_adapter.lower_lobe_length / 2.0)
+        )
+        lower_lobe_end_z = (
+            self.vac_u_lock_adapter.lower_lobe_center_z
+            + (self.vac_u_lock_adapter.lower_lobe_length / 2.0)
+        )
+        tip_lobe_start_z = (
+            self.vac_u_lock_adapter.stem_length
+            - self.vac_u_lock_adapter.tip_lobe_length
+        )
+        if lower_lobe_start_z <= self.vac_u_lock_adapter.base_transition_height:
+            raise ValueError(
+                "Vac-u-lock lower_lobe_center_z/lower_lobe_length overlaps the base transition."
+            )
+        if lower_lobe_end_z >= tip_lobe_start_z:
+            raise ValueError(
+                "Vac-u-lock lower lobe overlaps the terminal lobe. Increase stem_length or reduce lobe lengths."
+            )
 
 
 @dataclass(frozen=True)
@@ -353,7 +403,10 @@ BUILTIN_TOY_PROFILES = {
     )
 }
 
-VAC_U_LOCK_PROFILE_PTS = (
+STEM_PROFILE_AXIS_EPSILON = 0.001
+STEM_PROFILE_SAMPLE_COUNT = 17
+
+OLD_VAC_U_LOCK_PROFILE_PTS = (
     (0.001, 0),
     (8, 0),
     (8, 2),
@@ -378,6 +431,144 @@ VAC_U_LOCK_PROFILE_PTS = (
     (4, 79.5),
     (0.001, 80),
 )
+
+
+def old_build_vac_u_lock_stem_shaft() -> cq.Workplane:
+    return (
+        cq.Workplane("XZ")
+        .polyline(OLD_VAC_U_LOCK_PROFILE_PTS)
+        .close()
+        .revolve(360, (0, 0), (0, 1))
+    )
+
+
+def _build_radius_transition_points(
+    *,
+    start_radius: float,
+    end_radius: float,
+    start_z: float,
+    end_z: float,
+    sample_count: int = STEM_PROFILE_SAMPLE_COUNT,
+) -> list[tuple[float, float]]:
+    if math.isclose(start_z, end_z, abs_tol=1e-9):
+        return [(end_radius, end_z)]
+
+    points: list[tuple[float, float]] = []
+    for index in range(sample_count):
+        t_value = index / (sample_count - 1)
+        blend = 0.5 * (1.0 - math.cos(math.pi * t_value))
+        points.append(
+            (
+                start_radius + ((end_radius - start_radius) * blend),
+                start_z + ((end_z - start_z) * t_value),
+            )
+        )
+    return points
+
+
+def _build_symmetric_lobe_points(
+    *,
+    shaft_radius: float,
+    lobe_radius: float,
+    center_z: float,
+    length: float,
+    sample_count: int = STEM_PROFILE_SAMPLE_COUNT,
+) -> list[tuple[float, float]]:
+    half_length = length / 2.0
+    start_z = center_z - half_length
+    points: list[tuple[float, float]] = []
+    for index in range(sample_count):
+        t_value = index / (sample_count - 1)
+        lift = math.sin(math.pi * t_value) ** 2
+        points.append(
+            (
+                shaft_radius + ((lobe_radius - shaft_radius) * lift),
+                start_z + (length * t_value),
+            )
+        )
+    return points
+
+
+def _build_rounded_terminal_lobe_points(
+    *,
+    shaft_radius: float,
+    lobe_radius: float,
+    start_z: float,
+    end_z: float,
+    sample_count: int = STEM_PROFILE_SAMPLE_COUNT,
+) -> list[tuple[float, float]]:
+    peak_z = (start_z + end_z) / 2.0
+    rise_count = (sample_count // 2) + 1
+    cap_count = sample_count - rise_count + 1
+
+    points: list[tuple[float, float]] = []
+    for index in range(rise_count):
+        t_value = index / (rise_count - 1)
+        blend = 0.5 * (1.0 - math.cos(math.pi * t_value))
+        points.append(
+            (
+                shaft_radius + ((lobe_radius - shaft_radius) * blend),
+                start_z + ((peak_z - start_z) * t_value),
+            )
+        )
+    for index in range(1, cap_count):
+        theta = (math.pi / 2.0) * (index / (cap_count - 1))
+        points.append(
+            (
+                lobe_radius * math.cos(theta),
+                peak_z + ((end_z - peak_z) * math.sin(theta)),
+            )
+        )
+    return points
+
+
+def build_vac_u_lock_stem_profile_points(config: BuildConfig) -> list[tuple[float, float]]:
+    vac = config.vac_u_lock_adapter
+    shaft_radius = vac.shaft_diameter / 2.0
+    base_radius = vac.base_diameter / 2.0
+    lobe_radius = vac.lobe_diameter / 2.0
+    lower_lobe_start_z = vac.lower_lobe_center_z - (vac.lower_lobe_length / 2.0)
+    tip_lobe_start_z = vac.stem_length - vac.tip_lobe_length
+
+    points: list[tuple[float, float]] = [
+        (STEM_PROFILE_AXIS_EPSILON, 0.0),
+        (base_radius, 0.0),
+        (base_radius, vac.base_collar_height),
+    ]
+    base_transition_points = _build_radius_transition_points(
+        start_radius=base_radius,
+        end_radius=shaft_radius,
+        start_z=vac.base_collar_height,
+        end_z=vac.base_transition_height,
+    )
+    points.extend(base_transition_points[1:])
+    points.append((shaft_radius, lower_lobe_start_z))
+    lower_lobe_points = _build_symmetric_lobe_points(
+        shaft_radius=shaft_radius,
+        lobe_radius=lobe_radius,
+        center_z=vac.lower_lobe_center_z,
+        length=vac.lower_lobe_length,
+    )
+    points.extend(lower_lobe_points[1:])
+    points.append((shaft_radius, tip_lobe_start_z))
+    terminal_lobe_points = _build_rounded_terminal_lobe_points(
+        shaft_radius=shaft_radius,
+        lobe_radius=lobe_radius,
+        start_z=tip_lobe_start_z,
+        end_z=vac.stem_length,
+    )
+    points.extend(terminal_lobe_points[1:])
+    points.append((STEM_PROFILE_AXIS_EPSILON, vac.stem_length))
+    return points
+
+
+def build_vac_u_lock_stem_shaft(config: BuildConfig) -> cq.Workplane:
+    return (
+        cq.Workplane("XZ")
+        .polyline(build_vac_u_lock_stem_profile_points(config))
+        .close()
+        .revolve(360, (0, 0), (0, 1))
+    )
 
 
 def slugify(value: str) -> str:
@@ -627,19 +818,16 @@ def build_adapter_base(
     )
 
 
-def build_vac_u_lock_adapter(config: BuildConfig) -> cq.Workplane:
+def _build_vac_u_lock_adapter_with_stem(
+    config: BuildConfig,
+    stem_shaft: cq.Workplane,
+) -> cq.Workplane:
     vac = config.vac_u_lock_adapter
     adapter_base = build_adapter_base(
         config,
         side_clearance=vac.side_clearance,
         pin_gap=vac.pin_gap,
         roof_z=config.vac_u_lock_adapter_roof_z,
-    )
-    stem_shaft = (
-        cq.Workplane("XZ")
-        .polyline(VAC_U_LOCK_PROFILE_PTS)
-        .close()
-        .revolve(360, (0, 0), (0, 1))
     )
     dome = cq.Workplane("XY").sphere(vac.dome_radius)
     half_space = (
@@ -662,6 +850,14 @@ def build_vac_u_lock_adapter(config: BuildConfig) -> cq.Workplane:
         .union(dome.translate((0, dome_y_pos, config.vac_u_lock_weld_z)))
         .union(stem_pitched.translate((0, dome_y_pos, config.vac_u_lock_weld_z)))
     )
+
+
+def old_build_vac_u_lock_adapter(config: BuildConfig) -> cq.Workplane:
+    return _build_vac_u_lock_adapter_with_stem(config, old_build_vac_u_lock_stem_shaft())
+
+
+def build_vac_u_lock_adapter(config: BuildConfig) -> cq.Workplane:
+    return _build_vac_u_lock_adapter_with_stem(config, build_vac_u_lock_stem_shaft(config))
 
 
 def get_clincher_base_points(config: BuildConfig) -> list[tuple[float, float]]:
@@ -867,6 +1063,125 @@ def export_preview_svg(
     compound = layout_preview_compound(parts, gap=gap)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(exporters.getSVG(compound), encoding="utf-8")
+    return output_path
+
+
+def export_vac_u_lock_stem_profile_svg(
+    config: BuildConfig,
+    *,
+    output_path: Path,
+) -> Path:
+    vac = config.vac_u_lock_adapter
+    right_profile = build_vac_u_lock_stem_profile_points(config)[1:-1]
+    mirrored_profile = [(-x_value, z_value) for x_value, z_value in reversed(right_profile)]
+    outline_points = [(0.0, 0.0), *right_profile, (0.0, vac.stem_length), *mirrored_profile]
+
+    max_radius = max(x_value for x_value, _ in right_profile)
+    lower_lobe_radius = vac.lobe_diameter / 2.0
+    tip_lobe_peak_z = vac.stem_length - (vac.tip_lobe_length / 2.0)
+    scale = 6.0
+    side_margin = 90.0
+    top_margin = 40.0
+    bottom_margin = 140.0
+    width = int(((max_radius * 2.0) * scale) + (side_margin * 2.0))
+    height = int((vac.stem_length * scale) + top_margin + bottom_margin)
+    origin_x = width / 2.0
+    origin_y = height - bottom_margin
+
+    def svg_point(x_value: float, z_value: float) -> tuple[float, float]:
+        return (
+            origin_x + (x_value * scale),
+            origin_y - (z_value * scale),
+        )
+
+    def fmt(value: float) -> str:
+        return f"{value:.1f}"
+
+    def path_d(points: Sequence[tuple[float, float]]) -> str:
+        mapped_points = [svg_point(x_value, z_value) for x_value, z_value in points]
+        commands = [f"M {fmt(mapped_points[0][0])} {fmt(mapped_points[0][1])}"]
+        commands.extend(
+            f"L {fmt(x_value)} {fmt(y_value)}" for x_value, y_value in mapped_points[1:]
+        )
+        commands.append("Z")
+        return " ".join(commands)
+
+    def line(x1: float, y1: float, x2: float, y2: float, class_name: str) -> str:
+        return (
+            f'<line class="{class_name}" x1="{fmt(x1)}" y1="{fmt(y1)}" '
+            f'x2="{fmt(x2)}" y2="{fmt(y2)}" />'
+        )
+
+    def text(x_value: float, y_value: float, value: str, class_name: str) -> str:
+        return f'<text class="{class_name}" x="{fmt(x_value)}" y="{fmt(y_value)}">{value}</text>'
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    dim_right_x = svg_point(max_radius, 0.0)[0] + 30.0
+    dim_left_x = svg_point(-max_radius, 0.0)[0] - 30.0
+    lower_dim_y = svg_point(0.0, vac.lower_lobe_center_z)[1]
+    tip_dim_y = svg_point(0.0, tip_lobe_peak_z)[1]
+    lower_left_x = svg_point(-lower_lobe_radius, vac.lower_lobe_center_z)[0]
+    lower_right_x = svg_point(lower_lobe_radius, vac.lower_lobe_center_z)[0]
+    tip_left_x = svg_point(-lower_lobe_radius, tip_lobe_peak_z)[0]
+    tip_right_x = svg_point(lower_lobe_radius, tip_lobe_peak_z)[0]
+    base_y = svg_point(0.0, 0.0)[1]
+    top_y = svg_point(0.0, vac.stem_length)[1]
+    lower_center_y = svg_point(0.0, vac.lower_lobe_center_z)[1]
+
+    note_lines = (
+        f"Assumed shaft dia: {vac.shaft_diameter:.1f} mm",
+        f"Assumed base dia: {vac.base_diameter:.1f} mm",
+        f"Assumed lower lobe length: {vac.lower_lobe_length:.1f} mm",
+        f"Assumed tip lobe length: {vac.tip_lobe_length:.1f} mm",
+    )
+    note_y = origin_y + 34.0
+
+    svg = "\n".join(
+        [
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
+            "<defs>",
+            '<marker id="arrow" markerWidth="8" markerHeight="8" refX="4" refY="4" orient="auto-start-reverse">',
+            '<path d="M 0 0 L 8 4 L 0 8 z" fill="#2e4c6d" />',
+            "</marker>",
+            "</defs>",
+            "<style>",
+            ".outline { fill: rgba(108, 160, 220, 0.18); stroke: #18344f; stroke-width: 2; }",
+            ".center { stroke: #6f7f90; stroke-width: 1; stroke-dasharray: 5 4; }",
+            ".guide { stroke: #b9c3cc; stroke-width: 1; stroke-dasharray: 4 4; }",
+            ".dim { stroke: #2e4c6d; stroke-width: 1.4; marker-start: url(#arrow); marker-end: url(#arrow); }",
+            ".ext { stroke: #8a99a8; stroke-width: 1; }",
+            ".title { font: 700 18px Helvetica, Arial, sans-serif; fill: #13263b; }",
+            ".label { font: 13px Helvetica, Arial, sans-serif; fill: #13263b; }",
+            ".note { font: 12px Helvetica, Arial, sans-serif; fill: #314457; }",
+            "</style>",
+            text(24.0, 28.0, "Vac-U-Lock Stem Profile Review", "title"),
+            text(24.0, 48.0, "Current proposal based on requested 65 mm stem and 25 mm lobes", "label"),
+            f'<path class="outline" d="{path_d(outline_points)}" />',
+            line(*svg_point(0.0, 0.0), *svg_point(0.0, vac.stem_length), "center"),
+            line(svg_point(-max_radius - 4.0, vac.lower_lobe_center_z)[0], lower_center_y, svg_point(max_radius + 4.0, vac.lower_lobe_center_z)[0], lower_center_y, "guide"),
+            line(svg_point(-max_radius - 4.0, tip_lobe_peak_z)[0], tip_dim_y, svg_point(max_radius + 4.0, tip_lobe_peak_z)[0], tip_dim_y, "guide"),
+            line(svg_point(max_radius, 0.0)[0] + 8.0, base_y, dim_right_x, base_y, "ext"),
+            line(svg_point(max_radius, vac.stem_length)[0] + 8.0, top_y, dim_right_x, top_y, "ext"),
+            line(dim_right_x, base_y, dim_right_x, top_y, "dim"),
+            text(dim_right_x + 10.0, ((base_y + top_y) / 2.0) - 4.0, f"{vac.stem_length:.1f} mm overall", "label"),
+            line(svg_point(-max_radius, 0.0)[0] - 8.0, base_y, dim_left_x, base_y, "ext"),
+            line(svg_point(-max_radius, vac.lower_lobe_center_z)[0] - 8.0, lower_center_y, dim_left_x, lower_center_y, "ext"),
+            line(dim_left_x, base_y, dim_left_x, lower_center_y, "dim"),
+            text(max(12.0, dim_left_x - 72.0), ((base_y + lower_center_y) / 2.0) - 4.0, f"{vac.lower_lobe_center_z:.1f} mm to lower lobe center", "label"),
+            line(lower_left_x, lower_dim_y + 24.0, lower_right_x, lower_dim_y + 24.0, "dim"),
+            line(lower_left_x, lower_dim_y + 6.0, lower_left_x, lower_dim_y + 24.0, "ext"),
+            line(lower_right_x, lower_dim_y + 6.0, lower_right_x, lower_dim_y + 24.0, "ext"),
+            text((lower_left_x + lower_right_x) / 2.0 - 30.0, lower_dim_y + 18.0, f"{vac.lobe_diameter:.1f} mm dia", "label"),
+            line(tip_left_x, tip_dim_y - 24.0, tip_right_x, tip_dim_y - 24.0, "dim"),
+            line(tip_left_x, tip_dim_y - 24.0, tip_left_x, tip_dim_y - 6.0, "ext"),
+            line(tip_right_x, tip_dim_y - 24.0, tip_right_x, tip_dim_y - 6.0, "ext"),
+            text((tip_left_x + tip_right_x) / 2.0 - 30.0, tip_dim_y - 30.0, f"{vac.lobe_diameter:.1f} mm dia", "label"),
+            *(text(24.0, note_y + (index * 18.0), note_line, "note") for index, note_line in enumerate(note_lines)),
+            "</svg>",
+        ]
+    )
+    output_path.write_text(svg, encoding="utf-8")
     return output_path
 
 
