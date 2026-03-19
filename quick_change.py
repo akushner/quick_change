@@ -1,0 +1,976 @@
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import sys
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import cadquery as cq
+from cadquery import exporters
+
+
+PROFILE_FILE_NAME = "toy_profiles.json"
+CONFIG_FILE_NAME = "build_config.json"
+CLINCHER_STYLES = ("organic_buttress", "legacy_rectangular")
+PART_EXPORT_ORDER = (
+    "harness_plate",
+    "clincher_bottom_cradle",
+    "clincher_top_lock",
+    "mock_toy",
+)
+
+
+@dataclass(frozen=True)
+class HarnessConfig:
+    length: float = 125.0
+    floor_z: float = 5.0
+    wall_top_z: float = 10.0
+    boss_top_z: float = 15.0
+    bottom_width: float = 60.0
+    top_width: float = 80.0
+    rail_width: float = 7.5
+    dovetail_horizontal: float = 5.0
+    track_start_y: float = 7.5
+    boss_length: float = 15.0
+    pin_hole_diameter: float = 6.0
+    pin_hole_y: float | None = None
+    pin_hole_z: float = 8.0
+    slot_width: float = 2.5
+    slot_length: float = 25.0
+    slot_outer_offset: float = 2.5
+    slot_margin_y: float = 10.0
+    lower_slot_center_y: float | None = None
+    upper_slot_center_y: float | None = None
+    top_fillet_radius: float = 2.0
+
+
+@dataclass(frozen=True)
+class AdapterConfig:
+    side_clearance: float = 0.15
+    pin_gap: float = 1.0
+
+
+@dataclass(frozen=True)
+class ClincherConfig:
+    style: str = "organic_buttress"
+    top_z: float | None = None
+    contact_ring_height: float = 10.0
+    top_half_width: float = 30.0
+    top_half_length: float = 38.0
+    shoulder_z: float = 24.0
+    shoulder_half_width: float = 42.0
+    shoulder_half_length: float = 46.0
+    top_fillet_radius: float = 0.0
+    legacy_top_half_width: float = 36.0
+    legacy_top_fillet_radius: float = 2.5
+    toy_center_y: float | None = None
+    split_y: float | None = None
+
+
+@dataclass(frozen=True)
+class BuildSettings:
+    track_overshoot_y: float = 20.0
+    track_clearance_epsilon: float = 0.1
+    track_clearance_height: float = 20.0
+    slot_cut_height: float = 50.0
+    pin_hole_cut_length: float = 200.0
+    toy_cutter_bottom_pad: float = 1.0
+    toy_cutter_top_pad: float = 5.0
+    preview_gap: float = 20.0
+
+
+@dataclass(frozen=True)
+class BuildConfig:
+    harness: HarnessConfig = field(default_factory=HarnessConfig)
+    adapter: AdapterConfig = field(default_factory=AdapterConfig)
+    clincher: ClincherConfig = field(default_factory=ClincherConfig)
+    build: BuildSettings = field(default_factory=BuildSettings)
+
+    @property
+    def width_delta(self) -> float:
+        return (self.harness.top_width - self.harness.bottom_width) / 2.0
+
+    @property
+    def wall_angle_deg(self) -> float:
+        return math.degrees(math.atan(self.width_delta / self.harness.length))
+
+    @property
+    def track_vertical(self) -> float:
+        return self.harness.wall_top_z - self.harness.floor_z
+
+    @property
+    def pin_hole_y(self) -> float:
+        if self.harness.pin_hole_y is not None:
+            return self.harness.pin_hole_y
+        return self.harness.length - (self.harness.boss_length / 2.0)
+
+    @property
+    def lower_slot_center_y(self) -> float:
+        if self.harness.lower_slot_center_y is not None:
+            return self.harness.lower_slot_center_y
+        return self.harness.slot_margin_y + (self.harness.slot_length / 2.0)
+
+    @property
+    def upper_slot_center_y(self) -> float:
+        if self.harness.upper_slot_center_y is not None:
+            return self.harness.upper_slot_center_y
+        return (
+            self.harness.length
+            - self.harness.boss_length
+            - self.harness.slot_margin_y
+            - (self.harness.slot_length / 2.0)
+        )
+
+    @property
+    def adapter_start_y(self) -> float:
+        return self.harness.track_start_y
+
+    @property
+    def adapter_end_y(self) -> float:
+        return (
+            self.pin_hole_y
+            - (self.harness.pin_hole_diameter / 2.0)
+            - self.adapter.pin_gap
+        )
+
+    def balanced_adapter_center_y(self) -> float:
+        start_y = self.adapter_start_y
+        end_y = self.adapter_end_y
+        half_width_start = self.track_roof_x(start_y) - self.adapter.side_clearance
+        half_width_end = self.track_roof_x(end_y) - self.adapter.side_clearance
+        slope = (half_width_end - half_width_start) / (end_y - start_y)
+        intercept = half_width_start - (slope * start_y)
+
+        if math.isclose(slope, 0.0, abs_tol=1e-9):
+            return (start_y + end_y) / 2.0
+
+        def antiderivative(y_value: float) -> float:
+            return (0.5 * slope * y_value * y_value) + (intercept * y_value)
+
+        target = (antiderivative(start_y) + antiderivative(end_y)) / 2.0
+        discriminant = (intercept * intercept) + (2.0 * slope * target)
+        return (-intercept + math.sqrt(discriminant)) / slope
+
+    @property
+    def toy_center_y(self) -> float:
+        if self.clincher.toy_center_y is not None:
+            return self.clincher.toy_center_y
+        return self.balanced_adapter_center_y()
+
+    @property
+    def split_y(self) -> float:
+        if self.clincher.split_y is not None:
+            return self.clincher.split_y
+        return self.toy_center_y
+
+    def clincher_top_z(self, profile: "ToyProfile") -> float:
+        if self.clincher.top_z is not None:
+            return self.clincher.top_z
+        return self.harness.floor_z + profile.neck_height + self.clincher.contact_ring_height
+
+    def outer_x(self, y_value: float) -> float:
+        return (self.harness.bottom_width / 2.0) + (
+            self.width_delta * (y_value / self.harness.length)
+        )
+
+    def track_floor_x(self, y_value: float) -> float:
+        return self.outer_x(y_value) - self.harness.rail_width
+
+    def track_roof_x(self, y_value: float) -> float:
+        return self.track_floor_x(y_value) - self.harness.dovetail_horizontal
+
+    def validate(self) -> None:
+        if self.harness.length <= 0:
+            raise ValueError("Harness length must be positive.")
+        if self.harness.bottom_width <= 0 or self.harness.top_width <= 0:
+            raise ValueError("Harness bottom_width and top_width must be positive.")
+        if self.track_vertical <= 0:
+            raise ValueError("Harness wall_top_z must be above floor_z.")
+        if self.pin_hole_y <= self.adapter_start_y:
+            raise ValueError("Pin hole must sit behind the track start.")
+        if self.adapter_end_y <= self.adapter_start_y:
+            raise ValueError(
+                "Adapter length collapsed. Reduce pin gap or increase harness length."
+            )
+        if self.upper_slot_center_y <= self.lower_slot_center_y:
+            raise ValueError("Slot layout is invalid for the current harness dimensions.")
+        if not (self.adapter_start_y < self.toy_center_y < self.adapter_end_y):
+            raise ValueError("Clincher center must sit within the adapter length.")
+        if not (self.adapter_start_y < self.split_y < self.adapter_end_y):
+            raise ValueError("Clincher split must sit within the adapter length.")
+        if self.clincher.style not in CLINCHER_STYLES:
+            raise ValueError(
+                f"Clincher style must be one of {', '.join(CLINCHER_STYLES)}."
+            )
+        if self.clincher.top_half_width <= 0 or self.clincher.top_half_length <= 0:
+            raise ValueError("Organic clincher top dimensions must be positive.")
+        if (
+            self.clincher.shoulder_half_width <= 0
+            or self.clincher.shoulder_half_length <= 0
+            or self.clincher.legacy_top_half_width <= 0
+        ):
+            raise ValueError("Clincher cross-section dimensions must be positive.")
+        if self.clincher.contact_ring_height <= 0:
+            raise ValueError("contact_ring_height must be positive.")
+
+
+@dataclass(frozen=True)
+class ToyProfile:
+    name: str
+    description: str
+    base_diameter: float
+    straight_height: float
+    bell_mid_radius: float
+    bell_mid_height: float
+    neck_diameter: float
+    neck_height: float
+    shaft_mid_radius: float
+    shaft_mid_height: float
+    shaft_diameter: float
+    shaft_height: float
+    total_height: float
+    build_overrides: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, name: str, data: Mapping[str, Any]) -> "ToyProfile":
+        payload = dict(data)
+        payload.setdefault("description", "")
+        payload.setdefault("build_overrides", {})
+        payload["name"] = name
+        return cls(**payload)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    def validate(self) -> None:
+        if self.base_diameter <= 0 or self.neck_diameter <= 0 or self.shaft_diameter <= 0:
+            raise ValueError(f"Profile {self.name} has a non-positive diameter.")
+        if self.total_height <= self.shaft_height:
+            raise ValueError(
+                f"Profile {self.name} total_height must be above shaft_height."
+            )
+        if self.neck_height <= self.straight_height:
+            raise ValueError(
+                f"Profile {self.name} neck_height must be above straight_height."
+            )
+
+    def build_lathe_profile(
+        self,
+        *,
+        bottom_pad: float = 0.0,
+        top_pad: float = 0.0,
+    ) -> cq.Workplane:
+        return (
+            cq.Workplane("XZ")
+            .moveTo(0.001, -bottom_pad)
+            .lineTo(self.base_diameter / 2.0, -bottom_pad)
+            .lineTo(self.base_diameter / 2.0, self.straight_height)
+            .threePointArc(
+                (self.bell_mid_radius, self.bell_mid_height),
+                (self.neck_diameter / 2.0, self.neck_height),
+            )
+            .threePointArc(
+                (self.shaft_mid_radius, self.shaft_mid_height),
+                (self.shaft_diameter / 2.0, self.shaft_height),
+            )
+            .lineTo(self.shaft_diameter / 2.0, self.total_height + top_pad)
+            .lineTo(0.001, self.total_height + top_pad)
+            .close()
+        )
+
+
+BUILTIN_TOY_PROFILES = {
+    "validation_mock": ToyProfile(
+        name="validation_mock",
+        description="Current validated mock profile carried over from cq_fillet3.py.",
+        base_diameter=76.2,
+        straight_height=8.89,
+        bell_mid_radius=36.0,
+        bell_mid_height=13.97,
+        neck_diameter=44.45,
+        neck_height=19.05,
+        shaft_mid_radius=23.8,
+        shaft_mid_height=24.05,
+        shaft_diameter=48.26,
+        shaft_height=29.05,
+        total_height=60.0,
+    )
+}
+
+
+def slugify(value: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
+    return slug or "profile"
+
+
+def load_json_file(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def merge_nested_dicts(base: Mapping[str, Any], overrides: Mapping[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in overrides.items():
+        current_value = merged.get(key)
+        if isinstance(current_value, dict) and isinstance(value, Mapping):
+            merged[key] = merge_nested_dicts(current_value, value)
+            continue
+        merged[key] = value
+    return merged
+
+
+def build_config_from_dict(data: Mapping[str, Any]) -> BuildConfig:
+    normalized = dict(data)
+    harness = dict(normalized.get("harness", {}))
+    if "front_width" in harness and "bottom_width" not in harness:
+        harness["bottom_width"] = harness.pop("front_width")
+    if "rear_width" in harness and "top_width" not in harness:
+        harness["top_width"] = harness.pop("rear_width")
+    normalized["harness"] = harness
+
+    return BuildConfig(
+        harness=HarnessConfig(**dict(normalized.get("harness", {}))),
+        adapter=AdapterConfig(**dict(normalized.get("adapter", {}))),
+        clincher=ClincherConfig(**dict(normalized.get("clincher", {}))),
+        build=BuildSettings(**dict(normalized.get("build", {}))),
+    )
+
+
+def load_build_config(config_file: Path | None = None) -> BuildConfig:
+    config = BuildConfig()
+    candidate_paths: list[Path] = []
+    if config_file is not None:
+        candidate_paths.append(config_file)
+    else:
+        default_path = Path(__file__).with_name(CONFIG_FILE_NAME)
+        if default_path.exists():
+            candidate_paths.append(default_path)
+
+    for path in candidate_paths:
+        config_dict = merge_nested_dicts(asdict(config), load_json_file(path))
+        config = build_config_from_dict(config_dict)
+
+    config.validate()
+    return config
+
+
+def parse_profile_payload(payload: Mapping[str, Any]) -> dict[str, ToyProfile]:
+    raw_profiles = payload.get("profiles", payload)
+    profiles: dict[str, ToyProfile] = {}
+    for name, profile_data in raw_profiles.items():
+        profiles[name] = ToyProfile.from_dict(name, profile_data)
+    return profiles
+
+
+def load_profiles(profile_file: Path | None = None) -> dict[str, ToyProfile]:
+    profiles = dict(BUILTIN_TOY_PROFILES)
+    candidate_paths: list[Path] = []
+    if profile_file is not None:
+        candidate_paths.append(profile_file)
+    else:
+        default_path = Path(__file__).with_name(PROFILE_FILE_NAME)
+        if default_path.exists():
+            candidate_paths.append(default_path)
+
+    for path in candidate_paths:
+        profiles.update(parse_profile_payload(load_json_file(path)))
+
+    for profile in profiles.values():
+        profile.validate()
+
+    return profiles
+
+
+def resolve_build_config(base_config: BuildConfig, profile: ToyProfile) -> BuildConfig:
+    if not profile.build_overrides:
+        resolved_config = base_config
+    else:
+        merged = merge_nested_dicts(asdict(base_config), profile.build_overrides)
+        resolved_config = build_config_from_dict(merged)
+
+    resolved_top_z = resolved_config.clincher_top_z(profile)
+    if not resolved_config.harness.floor_z < resolved_config.clincher.shoulder_z < resolved_top_z:
+        raise ValueError("shoulder_z must sit between harness floor_z and the resolved clincher top.")
+    return resolved_config
+
+
+def resolve_clincher_style(config: BuildConfig, cli_style: str | None) -> str:
+    style = cli_style or config.clincher.style
+    if style not in CLINCHER_STYLES:
+        raise ValueError(f"Unknown clincher style '{style}'.")
+    return style
+
+
+def build_harness_plate(config: BuildConfig) -> cq.Workplane:
+    harness = config.harness
+
+    pts_base = [
+        (-config.outer_x(0), 0),
+        (config.outer_x(0), 0),
+        (config.outer_x(harness.length), harness.length),
+        (-config.outer_x(harness.length), harness.length),
+    ]
+    plate = cq.Workplane("XY").polyline(pts_base).close().extrude(harness.wall_top_z)
+
+    pts_boss = [
+        (-config.outer_x(harness.length - harness.boss_length), harness.length - harness.boss_length),
+        (config.outer_x(harness.length - harness.boss_length), harness.length - harness.boss_length),
+        (config.outer_x(harness.length), harness.length),
+        (-config.outer_x(harness.length), harness.length),
+    ]
+    boss_block = (
+        cq.Workplane("XY")
+        .workplane(offset=harness.wall_top_z)
+        .polyline(pts_boss)
+        .close()
+        .extrude(harness.boss_top_z - harness.wall_top_z)
+    )
+    plate = plate.union(boss_block)
+    plate = plate.faces("+Z").edges().fillet(harness.top_fillet_radius)
+
+    y_end = harness.length + config.build.track_overshoot_y
+    pts_floor = [
+        (-config.track_floor_x(harness.track_start_y), harness.track_start_y),
+        (config.track_floor_x(harness.track_start_y), harness.track_start_y),
+        (config.track_floor_x(y_end), y_end),
+        (-config.track_floor_x(y_end), y_end),
+    ]
+    pts_roof = [
+        (-config.track_roof_x(harness.track_start_y), harness.track_start_y),
+        (config.track_roof_x(harness.track_start_y), harness.track_start_y),
+        (config.track_roof_x(y_end), y_end),
+        (-config.track_roof_x(y_end), y_end),
+    ]
+
+    track_cutter = (
+        cq.Workplane("XY")
+        .workplane(offset=harness.floor_z)
+        .polyline(pts_floor)
+        .close()
+        .workplane(offset=config.track_vertical)
+        .polyline(pts_roof)
+        .close()
+        .loft(combine=True)
+    )
+    track_clearance = (
+        cq.Workplane("XY")
+        .workplane(offset=harness.wall_top_z - config.build.track_clearance_epsilon)
+        .polyline(pts_roof)
+        .close()
+        .extrude(config.build.track_clearance_height)
+    )
+    plate = plate.cut(track_cutter).cut(track_clearance)
+
+    for y_slot in (config.lower_slot_center_y, config.upper_slot_center_y):
+        slot_center_x = (
+            config.outer_x(y_slot)
+            - harness.slot_outer_offset
+            - (harness.slot_width / 2.0)
+        )
+        slot_left = (
+            cq.Workplane("XY")
+            .box(harness.slot_width, harness.slot_length, config.build.slot_cut_height)
+            .rotate((0, 0, 0), (0, 0, 1), config.wall_angle_deg)
+            .translate((-slot_center_x, y_slot, harness.floor_z))
+        )
+        slot_right = (
+            cq.Workplane("XY")
+            .box(harness.slot_width, harness.slot_length, config.build.slot_cut_height)
+            .rotate((0, 0, 0), (0, 0, 1), -config.wall_angle_deg)
+            .translate((slot_center_x, y_slot, harness.floor_z))
+        )
+        plate = plate.cut(slot_left).cut(slot_right)
+
+    pin_hole = (
+        cq.Workplane("YZ")
+        .center(config.pin_hole_y, harness.pin_hole_z)
+        .cylinder(config.build.pin_hole_cut_length, harness.pin_hole_diameter / 2.0)
+    )
+    return plate.cut(pin_hole)
+
+
+def build_mock_toy(profile: ToyProfile, config: BuildConfig) -> cq.Workplane:
+    return (
+        profile.build_lathe_profile()
+        .revolve(360, (0, 0), (0, 1))
+        .translate((0, config.toy_center_y, config.harness.floor_z))
+    )
+
+
+def build_mock_toy_cutter(profile: ToyProfile, config: BuildConfig) -> cq.Workplane:
+    return (
+        profile.build_lathe_profile(
+            bottom_pad=config.build.toy_cutter_bottom_pad,
+            top_pad=config.build.toy_cutter_top_pad,
+        )
+        .revolve(360, (0, 0), (0, 1))
+        .translate((0, config.toy_center_y, config.harness.floor_z))
+    )
+
+
+def build_adapter_base(config: BuildConfig) -> cq.Workplane:
+    gap = config.adapter.side_clearance
+
+    pts_floor = [
+        (-(config.track_floor_x(config.adapter_start_y) - gap), config.adapter_start_y),
+        ((config.track_floor_x(config.adapter_start_y) - gap), config.adapter_start_y),
+        ((config.track_floor_x(config.adapter_end_y) - gap), config.adapter_end_y),
+        (-(config.track_floor_x(config.adapter_end_y) - gap), config.adapter_end_y),
+    ]
+    pts_roof = [
+        (-(config.track_roof_x(config.adapter_start_y) - gap), config.adapter_start_y),
+        ((config.track_roof_x(config.adapter_start_y) - gap), config.adapter_start_y),
+        ((config.track_roof_x(config.adapter_end_y) - gap), config.adapter_end_y),
+        (-(config.track_roof_x(config.adapter_end_y) - gap), config.adapter_end_y),
+    ]
+
+    return (
+        cq.Workplane("XY")
+        .polyline(pts_floor)
+        .close()
+        .workplane(offset=config.track_vertical)
+        .polyline(pts_roof)
+        .close()
+        .loft(combine=True)
+    )
+
+
+def get_clincher_base_points(config: BuildConfig) -> list[tuple[float, float]]:
+    gap = config.adapter.side_clearance
+    return [
+        (-(config.track_roof_x(config.adapter_start_y) - gap), config.adapter_start_y),
+        ((config.track_roof_x(config.adapter_start_y) - gap), config.adapter_start_y),
+        ((config.track_roof_x(config.adapter_end_y) - gap), config.adapter_end_y),
+        (-(config.track_roof_x(config.adapter_end_y) - gap), config.adapter_end_y),
+    ]
+
+
+def finalize_clincher_body(
+    *,
+    clincher_body: cq.Workplane,
+    config: BuildConfig,
+    toy_cutter: cq.Workplane,
+    fillet_radius: float,
+) -> cq.Workplane:
+    if fillet_radius > 0:
+        clincher_body = clincher_body.edges(">Z").fillet(fillet_radius)
+    clincher_body = clincher_body.cut(toy_cutter)
+    return build_adapter_base(config).union(clincher_body)
+
+
+def old_build_full_clincher(
+    profile: ToyProfile,
+    config: BuildConfig,
+    toy_cutter: cq.Workplane,
+) -> cq.Workplane:
+    clincher = config.clincher
+    top_z = config.clincher_top_z(profile)
+    pts_clincher_top = [
+        (-clincher.legacy_top_half_width, config.adapter_start_y),
+        (clincher.legacy_top_half_width, config.adapter_start_y),
+        (clincher.legacy_top_half_width, config.adapter_end_y),
+        (-clincher.legacy_top_half_width, config.adapter_end_y),
+    ]
+
+    clincher_body = (
+        cq.Workplane("XY")
+        .workplane(offset=config.harness.floor_z)
+        .polyline(get_clincher_base_points(config))
+        .close()
+        .workplane(offset=top_z - config.harness.floor_z)
+        .polyline(pts_clincher_top)
+        .close()
+        .loft(combine=True)
+    )
+    return finalize_clincher_body(
+        clincher_body=clincher_body,
+        config=config,
+        toy_cutter=toy_cutter,
+        fillet_radius=clincher.legacy_top_fillet_radius,
+    )
+
+
+def build_organic_buttress_full_clincher(
+    profile: ToyProfile,
+    config: BuildConfig,
+    toy_cutter: cq.Workplane,
+) -> cq.Workplane:
+    clincher = config.clincher
+    top_z = config.clincher_top_z(profile)
+
+    clincher_body = (
+        cq.Workplane("XY")
+        .workplane(offset=config.harness.floor_z)
+        .polyline(get_clincher_base_points(config))
+        .close()
+        .workplane(offset=clincher.shoulder_z - config.harness.floor_z)
+        .center(0, config.toy_center_y)
+        .ellipse(clincher.shoulder_half_width, clincher.shoulder_half_length)
+        .workplane(offset=top_z - clincher.shoulder_z)
+        .center(0, 0)
+        .ellipse(clincher.top_half_width, clincher.top_half_length)
+        .loft(combine=True)
+    )
+    return finalize_clincher_body(
+        clincher_body=clincher_body,
+        config=config,
+        toy_cutter=toy_cutter,
+        fillet_radius=clincher.top_fillet_radius,
+    )
+
+
+def build_full_clincher(
+    profile: ToyProfile,
+    config: BuildConfig,
+    toy_cutter: cq.Workplane,
+    clincher_style: str | None = None,
+) -> cq.Workplane:
+    style = resolve_clincher_style(config, clincher_style)
+    if style == "legacy_rectangular":
+        return old_build_full_clincher(profile, config, toy_cutter)
+    if style == "organic_buttress":
+        return build_organic_buttress_full_clincher(profile, config, toy_cutter)
+    raise ValueError(f"Unhandled clincher style '{style}'.")
+
+
+def split_clincher(
+    full_clincher: cq.Workplane,
+    config: BuildConfig,
+) -> tuple[cq.Workplane, cq.Workplane]:
+    split_plane = cq.Workplane("XZ").workplane(offset=config.split_y).add(full_clincher.val())
+    bottom = split_plane.split(keepTop=True)
+    top = split_plane.split(keepBottom=True)
+    return bottom, top
+
+
+def build_parts(
+    profile: ToyProfile,
+    config: BuildConfig,
+    clincher_style: str | None = None,
+) -> dict[str, cq.Workplane]:
+    harness_plate = build_harness_plate(config)
+    mock_toy = build_mock_toy(profile, config)
+    toy_cutter = build_mock_toy_cutter(profile, config)
+    full_clincher = build_full_clincher(profile, config, toy_cutter, clincher_style)
+    clincher_bottom_cradle, clincher_top_lock = split_clincher(full_clincher, config)
+
+    return {
+        "harness_plate": harness_plate,
+        "clincher_bottom_cradle": clincher_bottom_cradle,
+        "clincher_top_lock": clincher_top_lock,
+        "mock_toy": mock_toy,
+    }
+
+
+def build_style_comparison_parts(
+    profile: ToyProfile,
+    config: BuildConfig,
+) -> dict[str, cq.Workplane]:
+    toy_cutter = build_mock_toy_cutter(profile, config)
+    return {
+        f"{style}_full_clincher": build_full_clincher(profile, config, toy_cutter, style)
+        for style in CLINCHER_STYLES
+    }
+
+
+def resolve_parts(
+    parts: Mapping[str, cq.Workplane],
+    selected_parts: Sequence[str],
+) -> dict[str, cq.Workplane]:
+    if not selected_parts or "all" in selected_parts:
+        return {name: parts[name] for name in PART_EXPORT_ORDER}
+
+    resolved = {}
+    for name in PART_EXPORT_ORDER:
+        if name in selected_parts:
+            resolved[name] = parts[name]
+    return resolved
+
+
+def export_parts(
+    parts: Mapping[str, cq.Workplane],
+    *,
+    output_dir: Path,
+    profile_name: str,
+    formats: Sequence[str],
+) -> list[Path]:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_paths: list[Path] = []
+
+    for part_name, part in parts.items():
+        for fmt in formats:
+            output_path = output_dir / f"{profile_name}_{part_name}.{fmt}"
+            exporters.export(part, str(output_path), exportType=fmt.upper())
+            output_paths.append(output_path)
+
+    return output_paths
+
+
+def layout_preview_compound(
+    parts: Mapping[str, cq.Workplane],
+    *,
+    gap: float,
+) -> cq.Compound:
+    shapes: list[cq.Shape] = []
+    x_cursor = 0.0
+
+    for part in parts.values():
+        shape = part.val()
+        bbox = shape.BoundingBox()
+        dx = x_cursor - bbox.xmin
+        dy = -((bbox.ymin + bbox.ymax) / 2.0)
+        dz = -bbox.zmin
+        shapes.append(shape.translate((dx, dy, dz)))
+        x_cursor += (bbox.xmax - bbox.xmin) + gap
+
+    return cq.Compound.makeCompound(shapes)
+
+
+def export_preview_svg(
+    parts: Mapping[str, cq.Workplane],
+    *,
+    output_path: Path,
+    gap: float,
+) -> Path:
+    compound = layout_preview_compound(parts, gap=gap)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(exporters.getSVG(compound), encoding="utf-8")
+    return output_path
+
+
+def describe_configuration(
+    profile: ToyProfile,
+    config: BuildConfig,
+    clincher_style: str,
+) -> str:
+    payload = {
+        "profile": profile.to_dict(),
+        "config": asdict(config),
+        "derived": {
+            "clincher_style": clincher_style,
+            "resolved_clincher_top_z": config.clincher_top_z(profile),
+            "wall_angle_deg": config.wall_angle_deg,
+            "pin_hole_y": config.pin_hole_y,
+            "lower_slot_center_y": config.lower_slot_center_y,
+            "upper_slot_center_y": config.upper_slot_center_y,
+            "adapter_start_y": config.adapter_start_y,
+            "adapter_end_y": config.adapter_end_y,
+            "toy_center_y": config.toy_center_y,
+            "split_y": config.split_y,
+            "track_vertical": config.track_vertical,
+        },
+    }
+    return json.dumps(payload, indent=2, sort_keys=True)
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Generate the quick-change harness and clincher geometry for a named toy "
+            "profile."
+        )
+    )
+    parser.add_argument(
+        "--profile",
+        default="validation_mock",
+        help="Toy profile name from toy_profiles.json or the built-in profiles.",
+    )
+    parser.add_argument(
+        "--profile-file",
+        type=Path,
+        help="Optional JSON file containing additional or overriding toy profiles.",
+    )
+    parser.add_argument(
+        "--config-file",
+        type=Path,
+        help="Optional JSON file containing build overrides for the harness/clincher.",
+    )
+    parser.add_argument(
+        "--clincher-style",
+        choices=CLINCHER_STYLES,
+        help="Override the configured clincher style for this build.",
+    )
+    parser.add_argument(
+        "--compare-styles",
+        action="store_true",
+        help=(
+            "Export the selected parts for every supported clincher style into "
+            "sibling output directories and write a style comparison preview."
+        ),
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        help=(
+            "Output directory. Defaults to cad_out/<style> for a single build "
+            "or cad_out/compare for style comparison."
+        ),
+    )
+    parser.add_argument(
+        "--formats",
+        nargs="+",
+        default=["step"],
+        choices=("step", "stl"),
+        help="Part mesh/solid export formats.",
+    )
+    parser.add_argument(
+        "--parts",
+        nargs="+",
+        default=["all"],
+        choices=("all",) + PART_EXPORT_ORDER,
+        help="Subset of parts to export.",
+    )
+    parser.add_argument(
+        "--preview-svg",
+        action="store_true",
+        help="Write a lightweight SVG preview with the selected parts laid out side by side.",
+    )
+    parser.add_argument(
+        "--list-profiles",
+        action="store_true",
+        help="List available toy profile names and exit.",
+    )
+    parser.add_argument(
+        "--describe",
+        action="store_true",
+        help="Print the resolved profile/config JSON before exporting.",
+    )
+    return parser
+
+
+def list_profiles(profiles: Mapping[str, ToyProfile]) -> int:
+    for name in sorted(profiles):
+        description = profiles[name].description or "No description."
+        print(f"{name}: {description}")
+    return 0
+
+
+def export_single_style_build(
+    *,
+    profile: ToyProfile,
+    config: BuildConfig,
+    clincher_style: str,
+    selected_part_names: Sequence[str],
+    formats: Sequence[str],
+    output_dir: Path,
+    preview_svg: bool,
+) -> list[Path]:
+    selected_parts = resolve_parts(build_parts(profile, config, clincher_style), selected_part_names)
+    output_paths = export_parts(
+        selected_parts,
+        output_dir=output_dir,
+        profile_name=slugify(profile.name),
+        formats=formats,
+    )
+    if preview_svg:
+        output_paths.append(
+            export_preview_svg(
+                selected_parts,
+                output_path=output_dir / f"{slugify(profile.name)}_preview.svg",
+                gap=config.build.preview_gap,
+            )
+        )
+    return output_paths
+
+
+def export_style_comparison_build(
+    *,
+    profile: ToyProfile,
+    config: BuildConfig,
+    selected_part_names: Sequence[str],
+    formats: Sequence[str],
+    output_dir: Path,
+) -> list[Path]:
+    output_paths: list[Path] = []
+    for style in CLINCHER_STYLES:
+        output_paths.extend(
+            export_single_style_build(
+                profile=profile,
+                config=config,
+                clincher_style=style,
+                selected_part_names=selected_part_names,
+                formats=formats,
+                output_dir=output_dir / style,
+                preview_svg=False,
+            )
+        )
+
+    comparison_parts = build_style_comparison_parts(profile, config)
+    output_paths.append(
+        export_preview_svg(
+            comparison_parts,
+            output_path=output_dir / f"{slugify(profile.name)}_clincher_style_comparison.svg",
+            gap=config.build.preview_gap,
+        )
+    )
+    return output_paths
+
+
+def run_cli(argv: Sequence[str] | None = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+
+    profiles = load_profiles(args.profile_file)
+    if args.list_profiles:
+        return list_profiles(profiles)
+
+    if args.profile not in profiles:
+        parser.error(
+            f"Unknown profile '{args.profile}'. Use --list-profiles to see valid names."
+        )
+
+    base_config = load_build_config(args.config_file)
+    profile = profiles[args.profile]
+    config = resolve_build_config(base_config, profile)
+    clincher_style = resolve_clincher_style(config, args.clincher_style)
+    if args.describe:
+        print(describe_configuration(profile, config, clincher_style))
+
+    if args.compare_styles:
+        output_dir = args.output_dir or Path("cad_out") / "compare"
+        output_paths = export_style_comparison_build(
+            profile=profile,
+            config=config,
+            selected_part_names=args.parts,
+            formats=args.formats,
+            output_dir=output_dir,
+        )
+    else:
+        output_dir = args.output_dir or Path("cad_out") / clincher_style
+        output_paths = export_single_style_build(
+            profile=profile,
+            config=config,
+            clincher_style=clincher_style,
+            selected_part_names=args.parts,
+            formats=args.formats,
+            output_dir=output_dir,
+            preview_svg=args.preview_svg,
+        )
+
+    for output_path in output_paths:
+        print(f"wrote {output_path}")
+
+    return 0
+
+
+def cq_editor_preview() -> None:
+    show = globals().get("show_object")
+    if show is None:
+        return
+
+    profile = BUILTIN_TOY_PROFILES["validation_mock"]
+    config = resolve_build_config(BuildConfig(), profile)
+    style = resolve_clincher_style(config, None)
+    for name, part in build_parts(profile, config, style).items():
+        show(part, name=name)
+
+
+if __name__ == "__cq_main__":
+    cq_editor_preview()
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_cli(sys.argv[1:]))

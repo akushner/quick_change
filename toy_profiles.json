@@ -1,0 +1,19 @@
+{
+  "profiles": {
+    "validation_mock": {
+      "description": "Current validated mock profile carried over from cq_fillet3.py.",
+      "base_diameter": 76.2,
+      "straight_height": 8.89,
+      "bell_mid_radius": 36.0,
+      "bell_mid_height": 13.97,
+      "neck_diameter": 44.45,
+      "neck_height": 19.05,
+      "shaft_mid_radius": 23.8,
+      "shaft_mid_height": 24.05,
+      "shaft_diameter": 48.26,
+      "shaft_height": 29.05,
+      "total_height": 60.0,
+      "build_overrides": {}
+    }
+  }
+}
