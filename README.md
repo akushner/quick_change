@@ -10,7 +10,8 @@ List profiles:
 python quick_change.py --list-profiles
 ```
 
-Generate the default organic-buttress clincher as STEP files:
+Generate the full default set as STEP files, including the stem adapter
+(Vac-U-Lock adapter):
 
 ```bash
 python quick_change.py
@@ -46,11 +47,12 @@ That writes:
 
 ## Files
 
-- `build_config.json`: shared machine dimensions and clincher-style tuning.
+- `build_config.json`: shared machine dimensions, stem/Vac-U-Lock adapter tuning, and clincher-style tuning.
 - `toy_profiles.json`: named lathe-style toy/device profiles.
 - `quick_change.py`: CLI and geometry builders.
+- `validate_vac_u_lock_adapter.py`: repeatable geometry check against `cq_params3.py`.
 
-The organic buttress uses the lofted section stack itself for the softer outer form. The legacy rectangular style keeps the original explicit top-edge fillet. By default, the clincher center and split are derived from an area-balanced point across the tapered adapter span, and `contact_ring_height` controls how much material remains above the neck.
+The organic buttress uses the lofted section stack itself for the softer outer form. The legacy rectangular style keeps the original explicit top-edge fillet. By default, the clincher center and split are derived from an area-balanced point across the tapered adapter span, and `contact_ring_height` controls how much material remains above the neck. The stem adapter is exported as `*_vac_u_lock_adapter.*` and uses the validated dome, pitch, and weld geometry from `cq_params3.py`.
 
 ## Profile Schema
 
@@ -90,4 +92,20 @@ Profiles are keyed by name in `toy_profiles.json`:
 ```bash
 python quick_change.py --preview-svg
 open cad_out/organic_buttress/validation_mock_preview.svg
+```
+
+## Vac-U-Lock Adapter
+
+The stem adapter is exported as `validation_mock_vac_u_lock_adapter.*` by default. Its reference dimensions live in the `vac_u_lock_adapter` section of `build_config.json`.
+
+You can validate the generated geometry against the original `cq_params3.py` reference with:
+
+```bash
+python validate_vac_u_lock_adapter.py
+```
+
+If your reference file lives elsewhere:
+
+```bash
+python validate_vac_u_lock_adapter.py --reference-file /path/to/cq_params3.py
 ```

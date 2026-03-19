@@ -18,10 +18,16 @@ CONFIG_FILE_NAME = "build_config.json"
 CLINCHER_STYLES = ("organic_buttress", "legacy_rectangular")
 PART_EXPORT_ORDER = (
     "harness_plate",
+    "vac_u_lock_adapter",
     "clincher_bottom_cradle",
     "clincher_top_lock",
     "mock_toy",
 )
+PART_NAME_ALIASES = {
+    "stem_adapter": "vac_u_lock_adapter",
+    "vac_u_lock_stem_adapter": "vac_u_lock_adapter",
+}
+PART_CLI_CHOICES = ("all",) + PART_EXPORT_ORDER + tuple(PART_NAME_ALIASES)
 
 
 @dataclass(frozen=True)
@@ -72,6 +78,18 @@ class ClincherConfig:
 
 
 @dataclass(frozen=True)
+class VacULockAdapterConfig:
+    side_clearance: float = 0.20
+    pin_gap: float = 2.0
+    z_clearance: float = 0.10
+    weld_embed: float = 0.5
+    dome_radius: float = 15.0
+    dome_y_pct: float = 0.66
+    pitch_deg: float = -15.0
+    embed_depth: float = 3.0
+
+
+@dataclass(frozen=True)
 class BuildSettings:
     track_overshoot_y: float = 20.0
     track_clearance_epsilon: float = 0.1
@@ -88,6 +106,7 @@ class BuildConfig:
     harness: HarnessConfig = field(default_factory=HarnessConfig)
     adapter: AdapterConfig = field(default_factory=AdapterConfig)
     clincher: ClincherConfig = field(default_factory=ClincherConfig)
+    vac_u_lock_adapter: VacULockAdapterConfig = field(default_factory=VacULockAdapterConfig)
     build: BuildSettings = field(default_factory=BuildSettings)
 
     @property
@@ -137,6 +156,9 @@ class BuildConfig:
             - self.adapter.pin_gap
         )
 
+    def adapter_end_y_for_pin_gap(self, pin_gap: float) -> float:
+        return self.pin_hole_y - (self.harness.pin_hole_diameter / 2.0) - pin_gap
+
     def balanced_adapter_center_y(self) -> float:
         start_y = self.adapter_start_y
         end_y = self.adapter_end_y
@@ -172,6 +194,18 @@ class BuildConfig:
             return self.clincher.top_z
         return self.harness.floor_z + profile.neck_height + self.clincher.contact_ring_height
 
+    @property
+    def vac_u_lock_adapter_end_y(self) -> float:
+        return self.adapter_end_y_for_pin_gap(self.vac_u_lock_adapter.pin_gap)
+
+    @property
+    def vac_u_lock_adapter_roof_z(self) -> float:
+        return self.track_vertical - self.vac_u_lock_adapter.z_clearance
+
+    @property
+    def vac_u_lock_weld_z(self) -> float:
+        return self.vac_u_lock_adapter_roof_z - self.vac_u_lock_adapter.weld_embed
+
     def outer_x(self, y_value: float) -> float:
         return (self.harness.bottom_width / 2.0) + (
             self.width_delta * (y_value / self.harness.length)
@@ -196,6 +230,10 @@ class BuildConfig:
             raise ValueError(
                 "Adapter length collapsed. Reduce pin gap or increase harness length."
             )
+        if self.vac_u_lock_adapter_end_y <= self.adapter_start_y:
+            raise ValueError(
+                "Vac-u-lock adapter length collapsed. Reduce its pin_gap or increase harness length."
+            )
         if self.upper_slot_center_y <= self.lower_slot_center_y:
             raise ValueError("Slot layout is invalid for the current harness dimensions.")
         if not (self.adapter_start_y < self.toy_center_y < self.adapter_end_y):
@@ -216,6 +254,20 @@ class BuildConfig:
             raise ValueError("Clincher cross-section dimensions must be positive.")
         if self.clincher.contact_ring_height <= 0:
             raise ValueError("contact_ring_height must be positive.")
+        if self.vac_u_lock_adapter.side_clearance < 0:
+            raise ValueError("Vac-u-lock side_clearance must be non-negative.")
+        if self.vac_u_lock_adapter.pin_gap < 0:
+            raise ValueError("Vac-u-lock pin_gap must be non-negative.")
+        if not 0 < self.vac_u_lock_adapter.dome_y_pct < 1:
+            raise ValueError("Vac-u-lock dome_y_pct must be between 0 and 1.")
+        if self.vac_u_lock_adapter.z_clearance < 0:
+            raise ValueError("Vac-u-lock z_clearance must be non-negative.")
+        if self.vac_u_lock_adapter_roof_z <= 0:
+            raise ValueError("Vac-u-lock roof_z must remain above zero.")
+        if self.vac_u_lock_adapter.embed_depth < 0:
+            raise ValueError("Vac-u-lock embed_depth must be non-negative.")
+        if self.vac_u_lock_adapter.weld_embed < 0:
+            raise ValueError("Vac-u-lock weld_embed must be non-negative.")
 
 
 @dataclass(frozen=True)
@@ -301,6 +353,32 @@ BUILTIN_TOY_PROFILES = {
     )
 }
 
+VAC_U_LOCK_PROFILE_PTS = (
+    (0.001, 0),
+    (8, 0),
+    (8, 2),
+    (7.5, 5),
+    (6.5, 9),
+    (6, 12),
+    (6, 30),
+    (6.2, 33),
+    (7.0, 36),
+    (8.5, 38),
+    (9, 40),
+    (8.5, 42),
+    (7.0, 44),
+    (6.2, 47),
+    (6, 50),
+    (6, 66),
+    (6.2, 68),
+    (7.0, 70),
+    (7.5, 72),
+    (7.5, 76),
+    (6.5, 78),
+    (4, 79.5),
+    (0.001, 80),
+)
+
 
 def slugify(value: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
@@ -335,6 +413,9 @@ def build_config_from_dict(data: Mapping[str, Any]) -> BuildConfig:
         harness=HarnessConfig(**dict(normalized.get("harness", {}))),
         adapter=AdapterConfig(**dict(normalized.get("adapter", {}))),
         clincher=ClincherConfig(**dict(normalized.get("clincher", {}))),
+        vac_u_lock_adapter=VacULockAdapterConfig(
+            **dict(normalized.get("vac_u_lock_adapter", {}))
+        ),
         build=BuildSettings(**dict(normalized.get("build", {}))),
     )
 
@@ -511,30 +592,75 @@ def build_mock_toy_cutter(profile: ToyProfile, config: BuildConfig) -> cq.Workpl
     )
 
 
-def build_adapter_base(config: BuildConfig) -> cq.Workplane:
-    gap = config.adapter.side_clearance
+def build_adapter_base(
+    config: BuildConfig,
+    *,
+    side_clearance: float | None = None,
+    pin_gap: float | None = None,
+    roof_z: float | None = None,
+) -> cq.Workplane:
+    gap = config.adapter.side_clearance if side_clearance is None else side_clearance
+    end_y = config.adapter_end_y if pin_gap is None else config.adapter_end_y_for_pin_gap(pin_gap)
+    resolved_roof_z = config.track_vertical if roof_z is None else roof_z
 
     pts_floor = [
         (-(config.track_floor_x(config.adapter_start_y) - gap), config.adapter_start_y),
         ((config.track_floor_x(config.adapter_start_y) - gap), config.adapter_start_y),
-        ((config.track_floor_x(config.adapter_end_y) - gap), config.adapter_end_y),
-        (-(config.track_floor_x(config.adapter_end_y) - gap), config.adapter_end_y),
+        ((config.track_floor_x(end_y) - gap), end_y),
+        (-(config.track_floor_x(end_y) - gap), end_y),
     ]
     pts_roof = [
         (-(config.track_roof_x(config.adapter_start_y) - gap), config.adapter_start_y),
         ((config.track_roof_x(config.adapter_start_y) - gap), config.adapter_start_y),
-        ((config.track_roof_x(config.adapter_end_y) - gap), config.adapter_end_y),
-        (-(config.track_roof_x(config.adapter_end_y) - gap), config.adapter_end_y),
+        ((config.track_roof_x(end_y) - gap), end_y),
+        (-(config.track_roof_x(end_y) - gap), end_y),
     ]
 
     return (
         cq.Workplane("XY")
         .polyline(pts_floor)
         .close()
-        .workplane(offset=config.track_vertical)
+        .workplane(offset=resolved_roof_z)
         .polyline(pts_roof)
         .close()
         .loft(combine=True)
+    )
+
+
+def build_vac_u_lock_adapter(config: BuildConfig) -> cq.Workplane:
+    vac = config.vac_u_lock_adapter
+    adapter_base = build_adapter_base(
+        config,
+        side_clearance=vac.side_clearance,
+        pin_gap=vac.pin_gap,
+        roof_z=config.vac_u_lock_adapter_roof_z,
+    )
+    stem_shaft = (
+        cq.Workplane("XZ")
+        .polyline(VAC_U_LOCK_PROFILE_PTS)
+        .close()
+        .revolve(360, (0, 0), (0, 1))
+    )
+    dome = cq.Workplane("XY").sphere(vac.dome_radius)
+    half_space = (
+        cq.Workplane("XY")
+        .box(vac.dome_radius * 3, vac.dome_radius * 3, vac.dome_radius * 3)
+        .translate((0, 0, vac.dome_radius * 1.5))
+    )
+    dome = dome.intersect(half_space)
+
+    dome_y_pos = config.adapter_start_y + (
+        (config.vac_u_lock_adapter_end_y - config.adapter_start_y) * vac.dome_y_pct
+    )
+    stem_pitched = (
+        stem_shaft.translate((0, 0, vac.dome_radius - vac.embed_depth))
+        .rotate((0, 0, 0), (1, 0, 0), vac.pitch_deg)
+    )
+
+    return (
+        adapter_base
+        .union(dome.translate((0, dome_y_pos, config.vac_u_lock_weld_z)))
+        .union(stem_pitched.translate((0, dome_y_pos, config.vac_u_lock_weld_z)))
     )
 
 
@@ -652,6 +778,7 @@ def build_parts(
     clincher_style: str | None = None,
 ) -> dict[str, cq.Workplane]:
     harness_plate = build_harness_plate(config)
+    vac_u_lock_adapter = build_vac_u_lock_adapter(config)
     mock_toy = build_mock_toy(profile, config)
     toy_cutter = build_mock_toy_cutter(profile, config)
     full_clincher = build_full_clincher(profile, config, toy_cutter, clincher_style)
@@ -659,6 +786,7 @@ def build_parts(
 
     return {
         "harness_plate": harness_plate,
+        "vac_u_lock_adapter": vac_u_lock_adapter,
         "clincher_bottom_cradle": clincher_bottom_cradle,
         "clincher_top_lock": clincher_top_lock,
         "mock_toy": mock_toy,
@@ -683,9 +811,10 @@ def resolve_parts(
     if not selected_parts or "all" in selected_parts:
         return {name: parts[name] for name in PART_EXPORT_ORDER}
 
+    normalized_selected = {PART_NAME_ALIASES.get(name, name) for name in selected_parts}
     resolved = {}
     for name in PART_EXPORT_ORDER:
-        if name in selected_parts:
+        if name in normalized_selected:
             resolved[name] = parts[name]
     return resolved
 
@@ -761,6 +890,9 @@ def describe_configuration(
             "toy_center_y": config.toy_center_y,
             "split_y": config.split_y,
             "track_vertical": config.track_vertical,
+            "vac_u_lock_adapter_end_y": config.vac_u_lock_adapter_end_y,
+            "vac_u_lock_adapter_roof_z": config.vac_u_lock_adapter_roof_z,
+            "vac_u_lock_weld_z": config.vac_u_lock_weld_z,
         },
     }
     return json.dumps(payload, indent=2, sort_keys=True)
@@ -769,8 +901,8 @@ def describe_configuration(
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Generate the quick-change harness and clincher geometry for a named toy "
-            "profile."
+            "Generate the quick-change harness, stem adapter (Vac-U-Lock), "
+            "clincher geometry, and named toy profile."
         )
     )
     parser.add_argument(
@@ -786,7 +918,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--config-file",
         type=Path,
-        help="Optional JSON file containing build overrides for the harness/clincher.",
+        help=(
+            "Optional JSON file containing build overrides for the harness, "
+            "stem/Vac-U-Lock adapter, and clincher."
+        ),
     )
     parser.add_argument(
         "--clincher-style",
@@ -820,8 +955,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--parts",
         nargs="+",
         default=["all"],
-        choices=("all",) + PART_EXPORT_ORDER,
-        help="Subset of parts to export.",
+        choices=PART_CLI_CHOICES,
+        help=(
+            "Subset of parts to export. vac_u_lock_adapter is the stem adapter; "
+            "stem_adapter is accepted as an alias."
+        ),
     )
     parser.add_argument(
         "--preview-svg",

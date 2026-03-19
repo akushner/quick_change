@@ -34,6 +34,16 @@
     "legacy_top_half_width": 36.0,
     "legacy_top_fillet_radius": 2.5
   },
+  "vac_u_lock_adapter": {
+    "side_clearance": 0.2,
+    "pin_gap": 2.0,
+    "z_clearance": 0.1,
+    "weld_embed": 0.5,
+    "dome_radius": 15.0,
+    "dome_y_pct": 0.66,
+    "pitch_deg": -15.0,
+    "embed_depth": 3.0
+  },
   "build": {
     "track_overshoot_y": 20.0,
     "track_clearance_epsilon": 0.1,
