@@ -10,7 +10,7 @@
     "dovetail_horizontal": 5.0,
     "track_start_y": 7.5,
     "boss_length": 15.0,
-    "pin_hole_diameter": 6.0,
+    "pin_hole_diameter": 6.5,
     "pin_hole_z": 8.0,
     "slot_width": 2.5,
     "slot_length": 25.0,
@@ -18,9 +18,19 @@
     "slot_margin_y": 10.0,
     "top_fillet_radius": 2.0
   },
+  "harness_o_ring_boss": {
+    "enabled": true,
+    "boss_width": 10.0,
+    "boss_length": 10.0,
+    "top_z_offset": -2.0,
+    "fillet_radius": 2.0,
+    "groove_diameter": 4.0,
+    "groove_depth": 6.0,
+    "groove_center_offset_x": 3.0
+  },
   "adapter": {
-    "side_clearance": 0.15,
-    "pin_gap": 1.0
+    "side_clearance": 0.20,
+    "pin_gap": 2.0
   },
   "clincher": {
     "style": "organic_buttress",
@@ -41,7 +51,7 @@
     "weld_embed": 0.5,
     "dome_radius": 15.0,
     "dome_y_pct": 0.66,
-    "pitch_deg": -15.0,
+    "pitch_deg": -5.0,
     "embed_depth": 3.0,
     "stem_length": 65.0,
     "shaft_diameter": 12.0,

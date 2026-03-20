@@ -25,6 +25,26 @@ python quick_change.py --formats step stl --preview-svg
 
 Outputs land in `cad_out/<style>/`.
 
+For one-off O-ring boss tuning without editing JSON:
+
+```bash
+python quick_change.py \
+  --parts harness_plate \
+  --o-ring-boss-width 14 \
+  --o-ring-boss-length 20 \
+  --o-ring-boss-top-z-offset -2 \
+  --o-ring-groove-depth 7.5 \
+  --describe
+```
+
+Persistent defaults still live in `build_config.json`.
+
+For one-off stem pitch tuning:
+
+```bash
+python quick_change.py --parts vac_u_lock_adapter --stem-pitch-deg 0 --describe
+```
+
 ## Compare Styles
 
 The legacy rectangular clincher is preserved in `old_build_full_clincher()` and can still be built directly:
@@ -47,12 +67,12 @@ That writes:
 
 ## Files
 
-- `build_config.json`: shared machine dimensions, stem/Vac-U-Lock adapter tuning, and clincher-style tuning.
+- `build_config.json`: shared machine dimensions, harness O-ring boss tuning, stem/Vac-U-Lock adapter tuning, and clincher-style tuning.
 - `toy_profiles.json`: named lathe-style toy/device profiles.
 - `quick_change.py`: CLI and geometry builders.
 - `validate_vac_u_lock_adapter.py`: repeatable check that the preserved legacy stem adapter still matches `cq_params3.py`.
 
-The organic buttress uses the lofted section stack itself for the softer outer form. The legacy rectangular style keeps the original explicit top-edge fillet. By default, the clincher center and split are derived from an area-balanced point across the tapered adapter span, and `contact_ring_height` controls how much material remains above the neck. The stem adapter is exported as `*_vac_u_lock_adapter.*`; its adapter base, dome placement, pitch, and weld datum still follow `cq_params3.py`, while the stem silhouette itself is now parameterized in `build_config.json`. The original stem silhouette is preserved in `old_build_vac_u_lock_adapter()` and `old_build_vac_u_lock_stem_shaft()` for comparison.
+The organic buttress uses the lofted section stack itself for the softer outer form. The legacy rectangular style keeps the original explicit top-edge fillet. By default, the clincher center and split are derived from an area-balanced point across the tapered adapter span, and `contact_ring_height` controls how much material remains above the neck. The harness plate now also supports mirrored O-ring anchor bosses through the `harness_o_ring_boss` config block, with default placement centered between the two webbing slots. The stem adapter is exported as `*_vac_u_lock_adapter.*`; its adapter base, dome placement, pitch, and weld datum still follow `cq_params3.py`, while the stem silhouette itself is now parameterized in `build_config.json`. The original stem silhouette is preserved in `old_build_vac_u_lock_adapter()` and `old_build_vac_u_lock_stem_shaft()` for comparison.
 
 ## Profile Schema
 

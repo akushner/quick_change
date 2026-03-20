@@ -5,7 +5,7 @@ import json
 import math
 import re
 import sys
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -52,6 +52,19 @@ class HarnessConfig:
     lower_slot_center_y: float | None = None
     upper_slot_center_y: float | None = None
     top_fillet_radius: float = 2.0
+
+
+@dataclass(frozen=True)
+class HarnessORingBossConfig:
+    enabled: bool = True
+    center_y: float | None = None
+    boss_width: float = 10.0
+    boss_length: float = 10.0
+    top_z_offset: float = 0.0
+    fillet_radius: float = 2.0
+    groove_diameter: float = 4.0
+    groove_depth: float = 6.0
+    groove_center_offset_x: float = 3.0
 
 
 @dataclass(frozen=True)
@@ -113,6 +126,9 @@ class BuildSettings:
 @dataclass(frozen=True)
 class BuildConfig:
     harness: HarnessConfig = field(default_factory=HarnessConfig)
+    harness_o_ring_boss: HarnessORingBossConfig = field(
+        default_factory=HarnessORingBossConfig
+    )
     adapter: AdapterConfig = field(default_factory=AdapterConfig)
     clincher: ClincherConfig = field(default_factory=ClincherConfig)
     vac_u_lock_adapter: VacULockAdapterConfig = field(default_factory=VacULockAdapterConfig)
@@ -151,6 +167,31 @@ class BuildConfig:
             - self.harness.boss_length
             - self.harness.slot_margin_y
             - (self.harness.slot_length / 2.0)
+        )
+
+    @property
+    def harness_o_ring_boss_center_y(self) -> float:
+        if self.harness_o_ring_boss.center_y is not None:
+            return self.harness_o_ring_boss.center_y
+        return (self.lower_slot_center_y + self.upper_slot_center_y) / 2.0
+
+    @property
+    def harness_o_ring_boss_start_y(self) -> float:
+        return self.harness_o_ring_boss_center_y - (
+            self.harness_o_ring_boss.boss_length / 2.0
+        )
+
+    @property
+    def harness_o_ring_boss_end_y(self) -> float:
+        return self.harness_o_ring_boss_center_y + (
+            self.harness_o_ring_boss.boss_length / 2.0
+        )
+
+    @property
+    def harness_o_ring_boss_top_z(self) -> float:
+        return (
+            self.harness_top_z_at(self.harness_o_ring_boss_center_y)
+            + self.harness_o_ring_boss.top_z_offset
         )
 
     @property
@@ -226,6 +267,12 @@ class BuildConfig:
     def track_roof_x(self, y_value: float) -> float:
         return self.track_floor_x(y_value) - self.harness.dovetail_horizontal
 
+    def harness_top_z_at(self, y_value: float) -> float:
+        rear_boss_start_y = self.harness.length - self.harness.boss_length
+        if y_value >= rear_boss_start_y:
+            return self.harness.boss_top_z
+        return self.harness.wall_top_z
+
     def validate(self) -> None:
         if self.harness.length <= 0:
             raise ValueError("Harness length must be positive.")
@@ -263,6 +310,59 @@ class BuildConfig:
             raise ValueError("Clincher cross-section dimensions must be positive.")
         if self.clincher.contact_ring_height <= 0:
             raise ValueError("contact_ring_height must be positive.")
+        if self.harness_o_ring_boss.boss_width <= 0:
+            raise ValueError("Harness o-ring boss_width must be positive.")
+        if self.harness_o_ring_boss.boss_length <= 0:
+            raise ValueError("Harness o-ring boss_length must be positive.")
+        if self.harness_o_ring_boss.top_z_offset > 0:
+            raise ValueError("Harness o-ring top_z_offset must be non-positive.")
+        if self.harness_o_ring_boss.fillet_radius < 0:
+            raise ValueError("Harness o-ring fillet_radius must be non-negative.")
+        if self.harness_o_ring_boss.groove_diameter <= 0:
+            raise ValueError("Harness o-ring groove_diameter must be positive.")
+        if self.harness_o_ring_boss.groove_depth <= 0:
+            raise ValueError("Harness o-ring groove_depth must be positive.")
+        if self.harness_o_ring_boss_start_y < 0 or self.harness_o_ring_boss_end_y > self.harness.length:
+            raise ValueError("Harness o-ring boss must fit within the harness length.")
+
+        lower_slot_end_y = self.lower_slot_center_y + (self.harness.slot_length / 2.0)
+        upper_slot_start_y = self.upper_slot_center_y - (self.harness.slot_length / 2.0)
+        if self.harness_o_ring_boss_start_y < lower_slot_end_y:
+            raise ValueError("Harness o-ring boss overlaps the lower webbing slot.")
+        if self.harness_o_ring_boss_end_y > upper_slot_start_y:
+            raise ValueError("Harness o-ring boss overlaps the upper webbing slot.")
+        if (
+            self.harness_top_z_at(self.harness_o_ring_boss_start_y)
+            != self.harness_top_z_at(self.harness_o_ring_boss_end_y)
+        ):
+            raise ValueError(
+                "Harness o-ring boss cannot cross the rear harness height transition."
+            )
+        if self.harness_o_ring_boss_top_z <= 0:
+            raise ValueError("Harness o-ring top_z_offset lowers the boss below the build plane.")
+        if self.harness_o_ring_boss.groove_depth >= self.harness_o_ring_boss_top_z:
+            raise ValueError(
+                "Harness o-ring groove_depth must be less than the resolved boss top height."
+            )
+
+        groove_radius = self.harness_o_ring_boss.groove_diameter / 2.0
+        if self.harness_o_ring_boss.groove_center_offset_x <= groove_radius:
+            raise ValueError(
+                "Harness o-ring groove_center_offset_x must leave material at the harness side."
+            )
+        if (
+            self.harness_o_ring_boss.groove_center_offset_x + groove_radius
+            >= self.harness_o_ring_boss.boss_width
+        ):
+            raise ValueError(
+                "Harness o-ring groove_center_offset_x places the groove beyond the boss width."
+            )
+        if self.harness_o_ring_boss.fillet_radius > min(
+            self.harness_o_ring_boss.boss_width / 2.0,
+            self.harness_o_ring_boss.boss_length / 2.0,
+            self.harness_o_ring_boss_top_z / 2.0,
+        ):
+            raise ValueError("Harness o-ring fillet_radius is too large for the boss size.")
         if self.vac_u_lock_adapter.side_clearance < 0:
             raise ValueError("Vac-u-lock side_clearance must be non-negative.")
         if self.vac_u_lock_adapter.pin_gap < 0:
@@ -403,7 +503,10 @@ BUILTIN_TOY_PROFILES = {
     )
 }
 
-STEM_PROFILE_AXIS_EPSILON = 0.001
+# Keep a small non-zero core at the revolve axis so boolean unions do not
+# collapse into degenerate seam edges in downstream meshers.
+STEM_PROFILE_AXIS_EPSILON = 0.01
+DOME_POLE_TRIM_Z = 0.01
 STEM_PROFILE_SAMPLE_COUNT = 17
 
 OLD_VAC_U_LOCK_PROFILE_PTS = (
@@ -440,6 +543,28 @@ def old_build_vac_u_lock_stem_shaft() -> cq.Workplane:
         .close()
         .revolve(360, (0, 0), (0, 1))
     )
+
+
+def old_build_vac_u_lock_dome(config: BuildConfig) -> cq.Workplane:
+    vac = config.vac_u_lock_adapter
+    dome = cq.Workplane("XY").sphere(vac.dome_radius)
+    keep_upper = (
+        cq.Workplane("XY")
+        .box(vac.dome_radius * 4, vac.dome_radius * 4, vac.dome_radius * 4)
+        .translate((0, 0, vac.dome_radius * 2))
+    )
+    return dome.intersect(keep_upper)
+
+
+def build_vac_u_lock_dome(config: BuildConfig) -> cq.Workplane:
+    vac = config.vac_u_lock_adapter
+    dome = old_build_vac_u_lock_dome(config)
+    pole_trim = (
+        cq.Workplane("XY")
+        .box(vac.dome_radius * 6, vac.dome_radius * 6, vac.dome_radius * 2)
+        .translate((0, 0, (vac.dome_radius * 2) - DOME_POLE_TRIM_Z))
+    )
+    return dome.cut(pole_trim)
 
 
 def _build_radius_transition_points(
@@ -557,8 +682,10 @@ def build_vac_u_lock_stem_profile_points(config: BuildConfig) -> list[tuple[floa
         start_z=tip_lobe_start_z,
         end_z=vac.stem_length,
     )
-    points.extend(terminal_lobe_points[1:])
-    points.append((STEM_PROFILE_AXIS_EPSILON, vac.stem_length))
+    points.extend(
+        (max(STEM_PROFILE_AXIS_EPSILON, x_value), z_value)
+        for x_value, z_value in terminal_lobe_points[1:]
+    )
     return points
 
 
@@ -602,6 +729,9 @@ def build_config_from_dict(data: Mapping[str, Any]) -> BuildConfig:
 
     return BuildConfig(
         harness=HarnessConfig(**dict(normalized.get("harness", {}))),
+        harness_o_ring_boss=HarnessORingBossConfig(
+            **dict(normalized.get("harness_o_ring_boss", {}))
+        ),
         adapter=AdapterConfig(**dict(normalized.get("adapter", {}))),
         clincher=ClincherConfig(**dict(normalized.get("clincher", {}))),
         vac_u_lock_adapter=VacULockAdapterConfig(
@@ -676,6 +806,219 @@ def resolve_clincher_style(config: BuildConfig, cli_style: str | None) -> str:
     return style
 
 
+def apply_cli_config_overrides(
+    config: BuildConfig,
+    args: argparse.Namespace,
+) -> BuildConfig:
+    o_ring = config.harness_o_ring_boss
+    updated_o_ring = o_ring
+    if args.o_ring_boss_width is not None:
+        updated_o_ring = replace(updated_o_ring, boss_width=args.o_ring_boss_width)
+    if args.o_ring_boss_length is not None:
+        updated_o_ring = replace(updated_o_ring, boss_length=args.o_ring_boss_length)
+    if args.o_ring_boss_top_z_offset is not None:
+        updated_o_ring = replace(
+            updated_o_ring,
+            top_z_offset=args.o_ring_boss_top_z_offset,
+        )
+    if args.o_ring_groove_depth is not None:
+        updated_o_ring = replace(updated_o_ring, groove_depth=args.o_ring_groove_depth)
+
+    vac = config.vac_u_lock_adapter
+    updated_vac = vac
+    if args.stem_pitch_deg is not None:
+        updated_vac = replace(updated_vac, pitch_deg=args.stem_pitch_deg)
+
+    if updated_o_ring is o_ring and updated_vac is vac:
+        return config
+
+    updated_config = replace(
+        config,
+        harness_o_ring_boss=updated_o_ring,
+        vac_u_lock_adapter=updated_vac,
+    )
+    updated_config.validate()
+    return updated_config
+
+
+def build_harness_o_ring_boss(
+    config: BuildConfig,
+    side_sign: int,
+) -> cq.Workplane | None:
+    o_ring = config.harness_o_ring_boss
+    if not o_ring.enabled:
+        return None
+
+    if side_sign not in (-1, 1):
+        raise ValueError("side_sign must be -1 or 1.")
+
+    def side_x(x_value: float) -> float:
+        return side_sign * x_value
+
+    start_y = config.harness_o_ring_boss_start_y
+    end_y = config.harness_o_ring_boss_end_y
+    top_z = config.harness_o_ring_boss_top_z
+    inner_x_start = config.outer_x(start_y)
+    inner_x_end = config.outer_x(end_y)
+    root_blend_length = min(o_ring.fillet_radius, o_ring.boss_length / 2.5)
+    if root_blend_length <= 0:
+        right_boss = (
+            cq.Workplane("XY")
+            .polyline(
+                [
+                    (inner_x_start, start_y),
+                    (inner_x_start + o_ring.boss_width, start_y),
+                    (inner_x_end + o_ring.boss_width, end_y),
+                    (inner_x_end, end_y),
+                ]
+            )
+            .close()
+            .extrude(top_z)
+        )
+    else:
+        front_arc_start = (side_x(inner_x_start + root_blend_length), start_y)
+        front_arc_end = (
+            side_x(config.outer_x(start_y + root_blend_length)),
+            start_y + root_blend_length,
+        )
+        front_arc_mid = (
+            side_x(inner_x_start + (root_blend_length * 0.15)),
+            start_y + (root_blend_length * 0.6),
+        )
+        rear_arc_start = (side_x(inner_x_end + root_blend_length), end_y)
+        rear_arc_end = (
+            side_x(config.outer_x(end_y - root_blend_length)),
+            end_y - root_blend_length,
+        )
+        rear_arc_mid = (
+            side_x(inner_x_end + (root_blend_length * 0.15)),
+            end_y - (root_blend_length * 0.6),
+        )
+        right_boss = (
+            cq.Workplane("XY")
+            .moveTo(*front_arc_start)
+            .lineTo(side_x(inner_x_start + o_ring.boss_width), start_y)
+            .lineTo(side_x(inner_x_end + o_ring.boss_width), end_y)
+            .lineTo(*rear_arc_start)
+            .threePointArc(rear_arc_mid, rear_arc_end)
+            .lineTo(*front_arc_end)
+            .threePointArc(front_arc_mid, front_arc_start)
+            .close()
+            .extrude(top_z)
+        )
+    if o_ring.fillet_radius > 0:
+        selector_pad = 0.25
+        outer_face_selector = ">X" if side_sign > 0 else "<X"
+        x_candidates = [
+            side_x(inner_x_start + (o_ring.boss_width / 2.0)),
+            side_x(inner_x_end + o_ring.boss_width + selector_pad),
+        ]
+        outer_box = cq.selectors.BoxSelector(
+            (min(x_candidates), start_y - selector_pad, -selector_pad),
+            (
+                max(x_candidates),
+                end_y + selector_pad,
+                top_z + selector_pad,
+            ),
+        )
+        right_boss = right_boss.faces(outer_face_selector).edges(outer_box).fillet(
+            o_ring.fillet_radius
+        )
+    return right_boss
+
+
+def build_harness_o_ring_boss_pair(config: BuildConfig) -> cq.Workplane | None:
+    right_boss = build_harness_o_ring_boss(config, 1)
+    left_boss = build_harness_o_ring_boss(config, -1)
+    if right_boss is None or left_boss is None:
+        return None
+    return cq.Workplane(obj=cq.Compound.makeCompound([right_boss.val(), left_boss.val()]))
+
+
+def build_harness_o_ring_groove(
+    config: BuildConfig,
+    side_sign: int,
+) -> cq.Workplane | None:
+    o_ring = config.harness_o_ring_boss
+    if not o_ring.enabled:
+        return None
+
+    if side_sign not in (-1, 1):
+        raise ValueError("side_sign must be -1 or 1.")
+
+    def side_x(x_value: float) -> float:
+        return side_sign * x_value
+
+    start_y = config.harness_o_ring_boss_start_y
+    end_y = config.harness_o_ring_boss_end_y
+
+    def draw_groove_profile(
+        workplane: cq.Workplane,
+        y_value: float,
+    ) -> cq.Workplane:
+        groove_radius = o_ring.groove_diameter / 2.0
+        groove_shoulder_z = o_ring.groove_depth - groove_radius
+        right_side_x = config.outer_x(y_value)
+        groove_center_x = side_x(right_side_x + o_ring.groove_center_offset_x)
+        groove_left_x = side_x(right_side_x + o_ring.groove_center_offset_x - groove_radius)
+        groove_right_x = side_x(right_side_x + o_ring.groove_center_offset_x + groove_radius)
+        return (
+            workplane.moveTo(groove_left_x, 0.0)
+            .lineTo(groove_left_x, groove_shoulder_z)
+            .threePointArc(
+                (groove_center_x, o_ring.groove_depth),
+                (groove_right_x, groove_shoulder_z),
+            )
+            .lineTo(groove_right_x, 0.0)
+            .close()
+        )
+
+    right_groove = (
+        draw_groove_profile(
+            cq.Workplane("XZ").workplane(offset=-start_y),
+            start_y,
+        )
+        .workplane(offset=-(end_y - start_y))
+    )
+    right_groove = (
+        draw_groove_profile(right_groove, end_y)
+        .loft(combine=True)
+    )
+    return right_groove
+
+
+def build_harness_o_ring_groove_pair(config: BuildConfig) -> cq.Workplane | None:
+    right_groove = build_harness_o_ring_groove(config, 1)
+    left_groove = build_harness_o_ring_groove(config, -1)
+    if right_groove is None or left_groove is None:
+        return None
+    return cq.Workplane(obj=cq.Compound.makeCompound([right_groove.val(), left_groove.val()]))
+
+
+def apply_harness_top_fillet(
+    plate: cq.Workplane,
+    config: BuildConfig,
+) -> cq.Workplane:
+    radius = config.harness.top_fillet_radius
+    if radius <= 0:
+        return plate
+
+    boss_start_y = config.harness.length - config.harness.boss_length
+    tolerance = 1e-6
+    top_edges = [
+        edge
+        for edge in plate.faces("+Z").edges().vals()
+        if not (
+            abs(edge.BoundingBox().ymin - boss_start_y) <= tolerance
+            and abs(edge.BoundingBox().ymax - boss_start_y) <= tolerance
+        )
+    ]
+    if not top_edges:
+        return plate
+
+    return cq.Workplane(obj=plate.findSolid().fillet(radius, top_edges))
+
+
 def build_harness_plate(config: BuildConfig) -> cq.Workplane:
     harness = config.harness
 
@@ -701,7 +1044,7 @@ def build_harness_plate(config: BuildConfig) -> cq.Workplane:
         .extrude(harness.boss_top_z - harness.wall_top_z)
     )
     plate = plate.union(boss_block)
-    plate = plate.faces("+Z").edges().fillet(harness.top_fillet_radius)
+    plate = apply_harness_top_fillet(plate, config)
 
     y_end = harness.length + config.build.track_overshoot_y
     pts_floor = [
@@ -761,7 +1104,18 @@ def build_harness_plate(config: BuildConfig) -> cq.Workplane:
         .center(config.pin_hole_y, harness.pin_hole_z)
         .cylinder(config.build.pin_hole_cut_length, harness.pin_hole_diameter / 2.0)
     )
-    return plate.cut(pin_hole)
+    plate = plate.cut(pin_hole)
+
+    o_ring_boss_pair = build_harness_o_ring_boss_pair(config)
+    if o_ring_boss_pair is None:
+        return plate
+
+    o_ring_groove_pair = build_harness_o_ring_groove_pair(config)
+    plate = plate.union(o_ring_boss_pair)
+    if o_ring_groove_pair is not None:
+        plate = plate.cut(o_ring_groove_pair)
+
+    return plate
 
 
 def build_mock_toy(profile: ToyProfile, config: BuildConfig) -> cq.Workplane:
@@ -821,6 +1175,7 @@ def build_adapter_base(
 def _build_vac_u_lock_adapter_with_stem(
     config: BuildConfig,
     stem_shaft: cq.Workplane,
+    dome: cq.Workplane,
 ) -> cq.Workplane:
     vac = config.vac_u_lock_adapter
     adapter_base = build_adapter_base(
@@ -829,13 +1184,6 @@ def _build_vac_u_lock_adapter_with_stem(
         pin_gap=vac.pin_gap,
         roof_z=config.vac_u_lock_adapter_roof_z,
     )
-    dome = cq.Workplane("XY").sphere(vac.dome_radius)
-    half_space = (
-        cq.Workplane("XY")
-        .box(vac.dome_radius * 3, vac.dome_radius * 3, vac.dome_radius * 3)
-        .translate((0, 0, vac.dome_radius * 1.5))
-    )
-    dome = dome.intersect(half_space)
 
     dome_y_pos = config.adapter_start_y + (
         (config.vac_u_lock_adapter_end_y - config.adapter_start_y) * vac.dome_y_pct
@@ -845,19 +1193,28 @@ def _build_vac_u_lock_adapter_with_stem(
         .rotate((0, 0, 0), (1, 0, 0), vac.pitch_deg)
     )
 
-    return (
+    adapter = (
         adapter_base
         .union(dome.translate((0, dome_y_pos, config.vac_u_lock_weld_z)))
         .union(stem_pitched.translate((0, dome_y_pos, config.vac_u_lock_weld_z)))
     )
+    return cq.Workplane(obj=adapter.solids().val())
 
 
 def old_build_vac_u_lock_adapter(config: BuildConfig) -> cq.Workplane:
-    return _build_vac_u_lock_adapter_with_stem(config, old_build_vac_u_lock_stem_shaft())
+    return _build_vac_u_lock_adapter_with_stem(
+        config,
+        old_build_vac_u_lock_stem_shaft(),
+        old_build_vac_u_lock_dome(config),
+    )
 
 
 def build_vac_u_lock_adapter(config: BuildConfig) -> cq.Workplane:
-    return _build_vac_u_lock_adapter_with_stem(config, build_vac_u_lock_stem_shaft(config))
+    return _build_vac_u_lock_adapter_with_stem(
+        config,
+        build_vac_u_lock_stem_shaft(config),
+        build_vac_u_lock_dome(config),
+    )
 
 
 def get_clincher_base_points(config: BuildConfig) -> list[tuple[float, float]]:
@@ -1200,6 +1557,10 @@ def describe_configuration(
             "pin_hole_y": config.pin_hole_y,
             "lower_slot_center_y": config.lower_slot_center_y,
             "upper_slot_center_y": config.upper_slot_center_y,
+            "harness_o_ring_boss_center_y": config.harness_o_ring_boss_center_y,
+            "harness_o_ring_boss_start_y": config.harness_o_ring_boss_start_y,
+            "harness_o_ring_boss_end_y": config.harness_o_ring_boss_end_y,
+            "harness_o_ring_boss_top_z": config.harness_o_ring_boss_top_z,
             "adapter_start_y": config.adapter_start_y,
             "adapter_end_y": config.adapter_end_y,
             "toy_center_y": config.toy_center_y,
@@ -1237,6 +1598,36 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "Optional JSON file containing build overrides for the harness, "
             "stem/Vac-U-Lock adapter, and clincher."
         ),
+    )
+    parser.add_argument(
+        "--o-ring-boss-width",
+        type=float,
+        help="Override harness_o_ring_boss.boss_width in mm for this build.",
+    )
+    parser.add_argument(
+        "--o-ring-boss-length",
+        type=float,
+        help="Override harness_o_ring_boss.boss_length in mm for this build.",
+    )
+    parser.add_argument(
+        "--o-ring-boss-top-z-offset",
+        type=float,
+        help=(
+            "Override harness_o_ring_boss.top_z_offset in mm for this build. "
+            "Use negative values to lower the boss top."
+        ),
+    )
+    parser.add_argument(
+        "--o-ring-groove-depth",
+        type=float,
+        help="Override harness_o_ring_boss.groove_depth in mm for this build.",
+    )
+    parser.add_argument(
+        "--stem-pitch-deg",
+        "--pitch-deg",
+        dest="stem_pitch_deg",
+        type=float,
+        help="Override vac_u_lock_adapter.pitch_deg in degrees for this build.",
     )
     parser.add_argument(
         "--clincher-style",
@@ -1378,6 +1769,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     base_config = load_build_config(args.config_file)
     profile = profiles[args.profile]
     config = resolve_build_config(base_config, profile)
+    config = apply_cli_config_overrides(config, args)
     clincher_style = resolve_clincher_style(config, args.clincher_style)
     if args.describe:
         print(describe_configuration(profile, config, clincher_style))
