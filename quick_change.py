@@ -19,9 +19,13 @@ CLINCHER_LABEL_DEPTH_MM = 0.8
 CLINCHER_LABEL_TOP_FACE_HEIGHT_SCALE = 0.24
 CLINCHER_LABEL_TOP_FACE_WIDTH_SCALE = 0.34
 CLINCHER_LABEL_TOP_FACE_Y_OFFSET_RATIO = 0.28
-CLINCHER_LABEL_BACKER_MARGIN_MM = 0.6
-CLINCHER_LABEL_BACKER_FACE_INSET_MM = 0.10
-CLINCHER_LABEL_MIN_SOLID_VOLUME_MM3 = 1e-4
+TEXT_INSERT_BACKER_MARGIN_MM = 0.6
+TEXT_INSERT_BACKER_FACE_INSET_MM = 0.10
+TEXT_INSERT_MIN_SOLID_VOLUME_MM3 = 1e-4
+TEXT_INSERT_FONT = "Arial"
+HARNESS_LABEL_CENTER_Y_RATIO = 5.0 / 6.0
+HARNESS_LABEL_LINE_SPACING_RATIO = 1.12
+HARNESS_LABEL_BOUNDARY_MARGIN_MM = 1.0
 CLINCHER_STYLES = ("organic_buttress", "legacy_rectangular")
 PART_EXPORT_ORDER = (
     "harness_plate",
@@ -73,6 +77,15 @@ class HarnessORingBossConfig:
     groove_diameter: float = 4.0
     groove_depth: float = 6.0
     groove_center_offset_x: float = 3.0
+
+
+@dataclass(frozen=True)
+class HarnessLabelConfig:
+    enabled: bool = True
+    line1: str = "Marlo's"
+    line2: str = "XXXXX"
+    font_size: float = 8.0
+    depth: float = 0.8
 
 
 @dataclass(frozen=True)
@@ -137,6 +150,7 @@ class BuildConfig:
     harness_o_ring_boss: HarnessORingBossConfig = field(
         default_factory=HarnessORingBossConfig
     )
+    harness_label: HarnessLabelConfig = field(default_factory=HarnessLabelConfig)
     adapter: AdapterConfig = field(default_factory=AdapterConfig)
     clincher: ClincherConfig = field(default_factory=ClincherConfig)
     vac_u_lock_adapter: VacULockAdapterConfig = field(default_factory=VacULockAdapterConfig)
@@ -296,6 +310,13 @@ class BuildConfig:
             raise ValueError("Harness corner_fillet_radius must be non-negative.")
         if self.track_vertical <= 0:
             raise ValueError("Harness wall_top_z must be above floor_z.")
+        if self.harness_label.enabled:
+            if self.harness_label.font_size <= 0:
+                raise ValueError("Harness label font_size must be positive.")
+            if self.harness_label.depth <= 0:
+                raise ValueError("Harness label depth must be positive.")
+            if self.harness_label.depth >= self.track_vertical:
+                raise ValueError("Harness label depth must stay below the dovetail roof.")
         if self.pin_hole_y <= self.adapter_start_y:
             raise ValueError("Pin hole must sit behind the track start.")
         if self.adapter_end_y <= self.adapter_start_y:
@@ -780,6 +801,7 @@ def build_config_from_dict(data: Mapping[str, Any]) -> BuildConfig:
         harness_o_ring_boss=HarnessORingBossConfig(
             **dict(normalized.get("harness_o_ring_boss", {}))
         ),
+        harness_label=HarnessLabelConfig(**dict(normalized.get("harness_label", {}))),
         adapter=AdapterConfig(**dict(normalized.get("adapter", {}))),
         clincher=ClincherConfig(**dict(normalized.get("clincher", {}))),
         vac_u_lock_adapter=VacULockAdapterConfig(
@@ -1483,12 +1505,109 @@ def select_clincher_size_label_top_face(
     return center, box
 
 
+def select_harness_label_floor_face(
+    part: cq.Workplane,
+    config: BuildConfig,
+) -> tuple[cq.Vector, cq.BoundBox] | None:
+    candidates: list[tuple[float, float, cq.Vector, cq.BoundBox]] = []
+    tolerance = 1e-6
+    for face in part.faces().vals():
+        box = face.BoundingBox()
+        if abs(box.zmax - box.zmin) >= tolerance:
+            continue
+        if box.xmax <= 0 or box.xmin >= 0:
+            continue
+        if box.ymin < (config.harness.track_start_y - tolerance):
+            continue
+
+        center = face.Center()
+        try:
+            normal = face.normalAt(center)
+        except Exception:
+            continue
+
+        if normal.z <= 0.9:
+            continue
+        if not math.isclose(center.z, config.harness.floor_z, abs_tol=tolerance):
+            continue
+
+        candidates.append((-face.Area(), abs(center.x), center, box))
+
+    if not candidates:
+        return None
+
+    _, _, center, box = min(candidates, key=lambda item: (item[0], item[1]))
+    return center, box
+
+
 def nontrivial_solids(
     workplane: cq.Workplane,
     *,
-    min_volume: float = CLINCHER_LABEL_MIN_SOLID_VOLUME_MM3,
+    min_volume: float = TEXT_INSERT_MIN_SOLID_VOLUME_MM3,
 ) -> list[cq.Shape]:
     return [solid for solid in workplane.solids().vals() if solid.Volume() > min_volume]
+
+
+def build_horizontal_text_insert_solid(
+    *,
+    lines: Sequence[str],
+    center_x: float,
+    center_y: float,
+    target_z: float,
+    font_size: float,
+    depth: float,
+    line_spacing: float,
+) -> cq.Workplane:
+    resolved_lines = [line.strip() for line in lines if line.strip()]
+    if not resolved_lines:
+        raise ValueError("Text insert requires at least one non-empty line.")
+
+    text_plane = cq.Plane(
+        origin=(center_x, center_y, target_z),
+        xDir=(1.0, 0.0, 0.0),
+        normal=(0.0, 0.0, 1.0),
+    )
+    text_solid: cq.Workplane | None = None
+    total_height = (len(resolved_lines) - 1) * line_spacing
+    for index, line in enumerate(resolved_lines):
+        y_offset = (total_height / 2.0) - (index * line_spacing)
+        line_solid = (
+            cq.Workplane(text_plane)
+            .center(0.0, y_offset)
+            .text(
+                line,
+                font_size,
+                depth,
+                combine=False,
+                font=TEXT_INSERT_FONT,
+                kind="bold",
+                halign="center",
+                valign="center",
+            )
+            .translate((0.0, 0.0, -depth))
+        )
+        text_solid = line_solid if text_solid is None else text_solid.union(line_solid)
+
+    assert text_solid is not None
+    text_box = text_solid.val().BoundingBox()
+    backer_face_inset = min(TEXT_INSERT_BACKER_FACE_INSET_MM, depth * 0.3)
+    backer_thickness = max(depth - backer_face_inset, depth * 0.6)
+    backer = (
+        cq.Workplane("XY")
+        .box(
+            (text_box.xmax - text_box.xmin) + TEXT_INSERT_BACKER_MARGIN_MM,
+            (text_box.ymax - text_box.ymin) + TEXT_INSERT_BACKER_MARGIN_MM,
+            backer_thickness,
+        )
+        .translate(
+            (
+                (text_box.xmin + text_box.xmax) / 2.0,
+                (text_box.ymin + text_box.ymax) / 2.0,
+                target_z - backer_face_inset - (backer_thickness / 2.0),
+            )
+        )
+    )
+    return text_solid.union(backer)
 
 
 def build_clincher_size_label_solid(
@@ -1515,56 +1634,80 @@ def build_clincher_size_label_solid(
         face_height * CLINCHER_LABEL_TOP_FACE_HEIGHT_SCALE,
         (label_face_box.xmax - label_face_box.xmin) * CLINCHER_LABEL_TOP_FACE_WIDTH_SCALE,
     )
-    text_plane = cq.Plane(
-        origin=(
-            label_face_center.x,
-            label_center_y,
-            target_z,
-        ),
-        xDir=(1.0, 0.0, 0.0),
-        normal=(0.0, 0.0, 1.0),
+    return build_horizontal_text_insert_solid(
+        lines=(clincher_opening_text(profile),),
+        center_x=label_face_center.x,
+        center_y=label_center_y,
+        target_z=target_z,
+        font_size=font_size,
+        depth=face_contact_depth,
+        line_spacing=font_size,
     )
-    text_solid = (
-        cq.Workplane(text_plane)
-        .text(
-            clincher_opening_text(profile),
-            font_size,
-            face_contact_depth,
-            combine=False,
-            font="Arial",
-            kind="bold",
-            halign="center",
-            valign="center",
-        )
-        .translate((0.0, 0.0, -face_contact_depth))
-    )
-    text_box = text_solid.val().BoundingBox()
-    backer_face_inset = min(CLINCHER_LABEL_BACKER_FACE_INSET_MM, face_contact_depth * 0.3)
-    backer_thickness = max(face_contact_depth - backer_face_inset, face_contact_depth * 0.6)
-    backer = (
-        cq.Workplane("XY")
-        .box(
-            (text_box.xmax - text_box.xmin) + CLINCHER_LABEL_BACKER_MARGIN_MM,
-            (text_box.ymax - text_box.ymin) + CLINCHER_LABEL_BACKER_MARGIN_MM,
-            backer_thickness,
-        )
-        .translate(
-            (
-                (text_box.xmin + text_box.xmax) / 2.0,
-                (text_box.ymin + text_box.ymax) / 2.0,
-                target_z - backer_face_inset - (backer_thickness / 2.0),
-            )
-        )
-    )
-    return text_solid.union(backer)
 
 
-def build_clincher_with_size_insert(
+def build_harness_label_solid(
     part: cq.Workplane,
-    profile: ToyProfile,
     config: BuildConfig,
+) -> cq.Workplane | None:
+    label = config.harness_label
+    if not label.enabled:
+        return None
+
+    label_lines = [label.line1, label.line2]
+    if not any(line.strip() for line in label_lines):
+        return None
+
+    label_face = select_harness_label_floor_face(part, config)
+    if label_face is None:
+        return None
+
+    _, label_face_box = label_face
+    groove_height = label_face_box.ymax - label_face_box.ymin
+    label_center_y = label_face_box.ymin + (groove_height * HARNESS_LABEL_CENTER_Y_RATIO)
+    label_solid = build_horizontal_text_insert_solid(
+        lines=label_lines,
+        center_x=0.0,
+        center_y=label_center_y,
+        target_z=label_face_box.zmax,
+        font_size=label.font_size,
+        depth=label.depth,
+        line_spacing=label.font_size * HARNESS_LABEL_LINE_SPACING_RATIO,
+    )
+
+    label_box = label_solid.val().BoundingBox()
+    y_shift = 0.0
+    min_y = label_face_box.ymin + HARNESS_LABEL_BOUNDARY_MARGIN_MM
+    max_y = label_face_box.ymax - HARNESS_LABEL_BOUNDARY_MARGIN_MM
+    if label_box.ymin < min_y:
+        y_shift += min_y - label_box.ymin
+    if label_box.ymax > max_y:
+        y_shift -= label_box.ymax - max_y
+    if not math.isclose(y_shift, 0.0, abs_tol=1e-6):
+        label_solid = label_solid.translate((0.0, y_shift, 0.0))
+        label_box = label_solid.val().BoundingBox()
+
+    sample_y_values = (
+        label_box.ymin,
+        (label_box.ymin + label_box.ymax) / 2.0,
+        label_box.ymax,
+    )
+    available_half_width = min(config.track_roof_x(y_value) for y_value in sample_y_values)
+    label_half_width = max(abs(label_box.xmin), abs(label_box.xmax))
+    if label_half_width >= (available_half_width - HARNESS_LABEL_BOUNDARY_MARGIN_MM):
+        raise ValueError(
+            "Harness label text is too wide for the dovetail groove roof. "
+            "Reduce harness_label.font_size or shorten the label text."
+        )
+
+    return label_solid
+
+
+def build_part_with_text_insert(
+    part: cq.Workplane,
+    label_solid: cq.Workplane | None,
+    *,
+    feature_name: str,
 ) -> cq.Workplane:
-    label_solid = build_clincher_size_label_solid(part, profile, config)
     if label_solid is None:
         return part
 
@@ -1576,14 +1719,14 @@ def build_clincher_with_size_insert(
         reverse=True,
     )
     if not base_solids:
-        raise ValueError("Clincher size label cut removed the entire base body.")
+        raise ValueError(f"{feature_name} cut removed the entire base body.")
     insert_solids = sorted(
         nontrivial_solids(insert),
         key=lambda solid: solid.Volume(),
         reverse=True,
     )
     if not insert_solids:
-        raise ValueError("Clincher size label did not produce an insert body inside the clincher.")
+        raise ValueError(f"{feature_name} did not produce an insert body inside the part.")
 
     cleaned_base = cq.Workplane(obj=base_solids[0])
     cleaned_insert = cq.Workplane(obj=insert_solids[0])
@@ -1596,9 +1739,7 @@ def build_clincher_with_size_insert(
         residual_insert_fragments.append(fragment)
 
     if residual_insert_fragments:
-        raise ValueError(
-            "Clincher size insert produced detached insert fragments that could not be merged."
-        )
+        raise ValueError(f"{feature_name} produced detached insert fragments that could not be merged.")
 
     residual_fragments: list[cq.Shape] = []
     for fragment in base_solids[1:]:
@@ -1610,13 +1751,36 @@ def build_clincher_with_size_insert(
 
     if residual_fragments:
         raise ValueError(
-            "Clincher size label left detached base fragments that could not be merged into the insert body."
+            f"{feature_name} left detached base fragments that could not be merged into the insert body."
         )
 
     if len(nontrivial_solids(cleaned_base)) != 1 or len(nontrivial_solids(cleaned_insert)) != 1:
-        raise ValueError("Clincher size insert export must resolve to exactly two solids.")
+        raise ValueError(f"{feature_name} export must resolve to exactly two solids.")
 
     return cq.Workplane(obj=cq.Compound.makeCompound([cleaned_base.val(), cleaned_insert.val()]))
+
+
+def build_clincher_with_size_insert(
+    part: cq.Workplane,
+    profile: ToyProfile,
+    config: BuildConfig,
+) -> cq.Workplane:
+    return build_part_with_text_insert(
+        part,
+        build_clincher_size_label_solid(part, profile, config),
+        feature_name="Clincher size label",
+    )
+
+
+def build_harness_plate_with_label(
+    plate: cq.Workplane,
+    config: BuildConfig,
+) -> cq.Workplane:
+    return build_part_with_text_insert(
+        plate,
+        build_harness_label_solid(plate, config),
+        feature_name="Harness groove label",
+    )
 
 
 def build_parts(
@@ -1624,7 +1788,7 @@ def build_parts(
     config: BuildConfig,
     clincher_style: str | None = None,
 ) -> dict[str, cq.Workplane]:
-    harness_plate = build_harness_plate(config)
+    harness_plate = build_harness_plate_with_label(build_harness_plate(config), config)
     vac_u_lock_adapter = build_vac_u_lock_adapter(config)
     mock_toy = build_mock_toy(profile, config)
     toy_cutter = build_mock_toy_cutter(profile, config)

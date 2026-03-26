@@ -29,6 +29,13 @@
     "groove_depth": 4.0,
     "groove_center_offset_x": 3.0
   },
+  "harness_label": {
+    "enabled": true,
+    "line1": "Marlo's",
+    "line2": "XXXXX",
+    "font_size": 8.0,
+    "depth": 0.8
+  },
   "adapter": {
     "side_clearance": 0.20,
     "pin_gap": 2.0

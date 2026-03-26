@@ -67,13 +67,14 @@ That writes:
 
 ## Files
 
-- `build_config.json`: shared machine dimensions, harness O-ring boss tuning, stem/Vac-U-Lock adapter tuning, and clincher-style tuning.
+- `build_config.json`: shared machine dimensions, harness O-ring boss tuning, harness groove label text, stem/Vac-U-Lock adapter tuning, and clincher-style tuning.
 - `toy_profiles.json`: named lathe-style toy/device profiles.
 - `quick_change.py`: CLI and geometry builders.
 - `validate_vac_u_lock_adapter.py`: repeatable check that the preserved legacy stem adapter still matches `cq_params3.py`.
 
 The organic buttress uses the lofted section stack itself for the softer outer form. The legacy rectangular style keeps the original explicit top-edge fillet. By default, the clincher center and split are derived from an area-balanced point across the tapered adapter span, and `contact_ring_height` controls how much material remains above the neck. The harness plate now also supports mirrored O-ring anchor bosses through the `harness_o_ring_boss` config block, with default placement centered between the two webbing slots. The stem adapter is exported as `*_vac_u_lock_adapter.*`; its adapter base, dome placement, pitch, and weld datum still follow `cq_params3.py`, while the stem silhouette itself is now parameterized in `build_config.json`. The original stem silhouette is preserved in `old_build_vac_u_lock_adapter()` and `old_build_vac_u_lock_stem_shaft()` for comparison.
 The split clincher exports now include the resolved opening diameter in the filename, for example `validation_mock_clincher_bottom_25mm.step` and `validation_mock_clincher_top_25mm.step`. Each clincher half is exported as a multi-body part: the base clincher body plus a matching size insert body recessed into the flat top face of the clincher base plate. That keeps matching pairs obvious after printing and makes two-color assignment straightforward in Bambu Studio or after importing into Onshape while limiting the color change to a shallow set of top layers.
+The harness plate now follows the same shallow inlay pattern inside the dovetail groove. The two-line message lives in the `harness_label` config block, is centered high on the plate where the groove is wider, and exports as a base body plus a matching text insert body so the lettering can be assigned a contrasting color without changing the outer harness silhouette.
 
 ## Profile Schema
 
