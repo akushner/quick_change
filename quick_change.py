@@ -26,6 +26,7 @@ TEXT_INSERT_FONT = "Arial"
 HARNESS_LABEL_CENTER_Y_RATIO = 5.0 / 6.0
 HARNESS_LABEL_LINE_SPACING_RATIO = 1.12
 HARNESS_LABEL_BOUNDARY_MARGIN_MM = 1.0
+HARNESS_LABEL_FONT = "Arial Rounded MT Bold"
 HARNESS_LABEL_FONT_KIND = "regular"
 HARNESS_LABEL_HIDDEN_BRIDGE_DEPTH_MM = 0.20
 HARNESS_LABEL_GLYPH_BRIDGE_BOTTOM_INSET_MM = 0.05
@@ -1818,6 +1819,7 @@ def build_harness_label_solid(
             target_z=target_z,
             font_size=label.font_size,
             depth=label.depth,
+            font=HARNESS_LABEL_FONT,
             font_kind=HARNESS_LABEL_FONT_KIND,
         )
         glyph_boxes = [glyph_solid.val().BoundingBox() for glyph_solid in glyph_solids]
