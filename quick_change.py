@@ -26,6 +26,9 @@ TEXT_INSERT_FONT = "Arial"
 HARNESS_LABEL_CENTER_Y_RATIO = 5.0 / 6.0
 HARNESS_LABEL_LINE_SPACING_RATIO = 1.12
 HARNESS_LABEL_BOUNDARY_MARGIN_MM = 1.0
+HARNESS_LABEL_HIDDEN_CAP_MM = 0.30
+HARNESS_LABEL_LINE_CONNECTOR_MARGIN_MM = 0.5
+HARNESS_LABEL_SPINE_WIDTH_MM = 1.2
 CLINCHER_STYLES = ("organic_buttress", "legacy_rectangular")
 PART_EXPORT_ORDER = (
     "harness_plate",
@@ -1610,6 +1613,73 @@ def build_horizontal_text_insert_solid(
     return text_solid.union(backer)
 
 
+def build_filled_text_silhouette_solid(
+    *,
+    text: str,
+    center_x: float,
+    center_y: float,
+    target_z: float,
+    font_size: float,
+    depth: float,
+) -> cq.Workplane:
+    base_plane = cq.Plane(
+        origin=(center_x, center_y, target_z - depth),
+        xDir=(1.0, 0.0, 0.0),
+        normal=(0.0, 0.0, 1.0),
+    )
+    flat_text = cq.Compound.makeText(
+        text,
+        font_size,
+        0.0,
+        font=TEXT_INSERT_FONT,
+        kind="bold",
+        halign="center",
+        valign="center",
+        position=base_plane,
+    )
+    silhouette_solid: cq.Workplane | None = None
+    for face in flat_text.Faces():
+        filled_face = cq.Face.makeFromWires(face.outerWire())
+        filled_solid = cq.Workplane(
+            obj=cq.Solid.extrudeLinear(filled_face, cq.Vector(0.0, 0.0, depth))
+        )
+        silhouette_solid = (
+            filled_solid if silhouette_solid is None else silhouette_solid.union(filled_solid)
+        )
+
+    if silhouette_solid is None:
+        raise ValueError("Filled text silhouette did not generate any solid geometry.")
+
+    return silhouette_solid
+
+
+def build_hidden_text_connector(
+    *,
+    bbox: cq.BoundBox,
+    target_z: float,
+    depth: float,
+    surface_cap: float,
+) -> cq.Workplane:
+    hidden_depth = depth - surface_cap
+    if hidden_depth <= 0:
+        raise ValueError("Hidden text connector depth must remain positive.")
+    return (
+        cq.Workplane("XY")
+        .box(
+            (bbox.xmax - bbox.xmin) + HARNESS_LABEL_LINE_CONNECTOR_MARGIN_MM,
+            (bbox.ymax - bbox.ymin) + HARNESS_LABEL_LINE_CONNECTOR_MARGIN_MM,
+            hidden_depth,
+        )
+        .translate(
+            (
+                (bbox.xmin + bbox.xmax) / 2.0,
+                (bbox.ymin + bbox.ymax) / 2.0,
+                target_z - surface_cap - (hidden_depth / 2.0),
+            )
+        )
+    )
+
+
 def build_clincher_size_label_solid(
     part: cq.Workplane,
     profile: ToyProfile,
@@ -1664,15 +1734,63 @@ def build_harness_label_solid(
     _, label_face_box = label_face
     groove_height = label_face_box.ymax - label_face_box.ymin
     label_center_y = label_face_box.ymin + (groove_height * HARNESS_LABEL_CENTER_Y_RATIO)
-    label_solid = build_horizontal_text_insert_solid(
-        lines=label_lines,
-        center_x=0.0,
-        center_y=label_center_y,
-        target_z=label_face_box.zmax,
-        font_size=label.font_size,
-        depth=label.depth,
-        line_spacing=label.font_size * HARNESS_LABEL_LINE_SPACING_RATIO,
-    )
+    line_spacing = label.font_size * HARNESS_LABEL_LINE_SPACING_RATIO
+    resolved_lines = [line.strip() for line in label_lines if line.strip()]
+    total_height = (len(resolved_lines) - 1) * line_spacing
+    target_z = label_face_box.zmax
+    surface_cap = min(HARNESS_LABEL_HIDDEN_CAP_MM, label.depth * 0.45)
+    if surface_cap <= 0 or surface_cap >= label.depth:
+        raise ValueError("Harness label hidden cap must stay between zero and the label depth.")
+
+    line_boxes: list[cq.BoundBox] = []
+    label_solid: cq.Workplane | None = None
+    for index, line in enumerate(resolved_lines):
+        y_offset = (total_height / 2.0) - (index * line_spacing)
+        line_center_y = label_center_y + y_offset
+        line_silhouette = build_filled_text_silhouette_solid(
+            text=line,
+            center_x=0.0,
+            center_y=line_center_y,
+            target_z=target_z,
+            font_size=label.font_size,
+            depth=label.depth,
+        )
+        line_box = line_silhouette.val().BoundingBox()
+        line_boxes.append(line_box)
+        # Keep the connector one full cap below the visible surface so slicers
+        # see solid letter silhouettes on top instead of trying to infer fill.
+        line_connector = build_hidden_text_connector(
+            bbox=line_box,
+            target_z=target_z,
+            depth=label.depth,
+            surface_cap=surface_cap,
+        )
+        line_insert = line_silhouette.union(line_connector)
+        label_solid = line_insert if label_solid is None else label_solid.union(line_insert)
+
+    if label_solid is None or not line_boxes:
+        return None
+
+    if len(line_boxes) > 1:
+        min_y = min(box.ymin for box in line_boxes) - (HARNESS_LABEL_LINE_CONNECTOR_MARGIN_MM / 2.0)
+        max_y = max(box.ymax for box in line_boxes) + (HARNESS_LABEL_LINE_CONNECTOR_MARGIN_MM / 2.0)
+        hidden_depth = label.depth - surface_cap
+        spine = (
+            cq.Workplane("XY")
+            .box(
+                HARNESS_LABEL_SPINE_WIDTH_MM,
+                max_y - min_y,
+                hidden_depth,
+            )
+            .translate(
+                (
+                    0.0,
+                    (min_y + max_y) / 2.0,
+                    target_z - surface_cap - (hidden_depth / 2.0),
+                )
+            )
+        )
+        label_solid = label_solid.union(spine)
 
     label_box = label_solid.val().BoundingBox()
     y_shift = 0.0
