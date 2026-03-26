@@ -58,6 +58,7 @@ class HarnessConfig:
     slot_margin_y: float = 10.0
     lower_slot_center_y: float | None = None
     upper_slot_center_y: float | None = None
+    corner_fillet_radius: float = 3.0
     top_fillet_radius: float = 2.0
 
 
@@ -285,6 +286,14 @@ class BuildConfig:
             raise ValueError("Harness length must be positive.")
         if self.harness.bottom_width <= 0 or self.harness.top_width <= 0:
             raise ValueError("Harness bottom_width and top_width must be positive.")
+        if self.harness.slot_width <= 0 or self.harness.slot_length <= 0:
+            raise ValueError("Harness slot_width and slot_length must be positive.")
+        if self.harness.slot_length < self.harness.slot_width:
+            raise ValueError("Harness slot_length must be at least slot_width for rounded slots.")
+        if self.harness.slot_outer_offset < 0 or self.harness.slot_margin_y < 0:
+            raise ValueError("Harness slot_outer_offset and slot_margin_y must be non-negative.")
+        if self.harness.corner_fillet_radius < 0:
+            raise ValueError("Harness corner_fillet_radius must be non-negative.")
         if self.track_vertical <= 0:
             raise ValueError("Harness wall_top_z must be above floor_z.")
         if self.pin_hole_y <= self.adapter_start_y:
@@ -1058,8 +1067,87 @@ def apply_harness_top_fillet(
     return cq.Workplane(obj=plate.findSolid().fillet(radius, top_edges))
 
 
+def apply_harness_corner_fillet(
+    plate: cq.Workplane,
+    config: BuildConfig,
+) -> cq.Workplane:
+    radius = config.harness.corner_fillet_radius
+    if radius <= 0:
+        return plate
+
+    harness = config.harness
+    corner_points = (
+        (-config.outer_x(0.0), 0.0),
+        (config.outer_x(0.0), 0.0),
+        (-config.outer_x(harness.length), harness.length),
+        (config.outer_x(harness.length), harness.length),
+    )
+    tolerance = 1e-6
+    corner_edges = []
+    for edge in plate.edges("|Z").vals():
+        box = edge.BoundingBox()
+        edge_x = (box.xmin + box.xmax) / 2.0
+        edge_y = (box.ymin + box.ymax) / 2.0
+        if any(
+            math.isclose(edge_x, corner_x, abs_tol=tolerance)
+            and math.isclose(edge_y, corner_y, abs_tol=tolerance)
+            for corner_x, corner_y in corner_points
+        ):
+            corner_edges.append(edge)
+
+    if not corner_edges:
+        return plate
+
+    return cq.Workplane(obj=plate.findSolid().fillet(radius, corner_edges))
+
+
+def build_rounded_slot_cutter(
+    slot_width: float,
+    slot_length: float,
+    cut_height: float,
+) -> cq.Workplane:
+    if slot_width <= 0 or slot_length <= 0 or cut_height <= 0:
+        raise ValueError("Rounded slot cutter dimensions must be positive.")
+    if slot_length < slot_width:
+        raise ValueError("Rounded slot length must be at least the slot width.")
+
+    slot_radius = slot_width / 2.0
+    straight_length = slot_length - slot_width
+
+    if math.isclose(straight_length, 0.0, abs_tol=1e-9):
+        return (
+            cq.Workplane("XY")
+            .workplane(offset=-(cut_height / 2.0))
+            .circle(slot_radius)
+            .extrude(cut_height)
+        )
+
+    slot_body = cq.Workplane("XY").box(slot_width, straight_length, cut_height)
+    cap_offset_y = straight_length / 2.0
+    front_cap = (
+        cq.Workplane("XY")
+        .workplane(offset=-(cut_height / 2.0))
+        .circle(slot_radius)
+        .extrude(cut_height)
+        .translate((0.0, cap_offset_y, 0.0))
+    )
+    rear_cap = (
+        cq.Workplane("XY")
+        .workplane(offset=-(cut_height / 2.0))
+        .circle(slot_radius)
+        .extrude(cut_height)
+        .translate((0.0, -cap_offset_y, 0.0))
+    )
+    return slot_body.union(front_cap).union(rear_cap)
+
+
 def build_harness_plate(config: BuildConfig) -> cq.Workplane:
     harness = config.harness
+    slot_cutter = build_rounded_slot_cutter(
+        harness.slot_width,
+        harness.slot_length,
+        config.build.slot_cut_height,
+    )
 
     pts_base = [
         (-config.outer_x(0), 0),
@@ -1083,6 +1171,7 @@ def build_harness_plate(config: BuildConfig) -> cq.Workplane:
         .extrude(harness.boss_top_z - harness.wall_top_z)
     )
     plate = plate.union(boss_block)
+    plate = apply_harness_corner_fillet(plate, config)
     plate = apply_harness_top_fillet(plate, config)
 
     y_end = harness.length + config.build.track_overshoot_y
@@ -1125,14 +1214,12 @@ def build_harness_plate(config: BuildConfig) -> cq.Workplane:
             - (harness.slot_width / 2.0)
         )
         slot_left = (
-            cq.Workplane("XY")
-            .box(harness.slot_width, harness.slot_length, config.build.slot_cut_height)
+            slot_cutter
             .rotate((0, 0, 0), (0, 0, 1), config.wall_angle_deg)
             .translate((-slot_center_x, y_slot, harness.floor_z))
         )
         slot_right = (
-            cq.Workplane("XY")
-            .box(harness.slot_width, harness.slot_length, config.build.slot_cut_height)
+            slot_cutter
             .rotate((0, 0, 0), (0, 0, 1), -config.wall_angle_deg)
             .translate((slot_center_x, y_slot, harness.floor_z))
         )
