@@ -1948,11 +1948,13 @@ def build_harness_label_solid(
         (label_box.ymin + label_box.ymax) / 2.0,
         label_box.ymax,
     )
-    available_half_width = min(config.track_roof_x(y_value) for y_value in sample_y_values)
+    # The label sits on the groove floor, so it can safely use the full floor
+    # width even when the dovetail roof above it is narrower.
+    available_half_width = min(config.track_floor_x(y_value) for y_value in sample_y_values)
     label_half_width = max(abs(label_box.xmin), abs(label_box.xmax))
     if label_half_width >= (available_half_width - HARNESS_LABEL_BOUNDARY_MARGIN_MM):
         raise ValueError(
-            "Harness label text is too wide for the dovetail groove roof. "
+            "Harness label text is too wide for the dovetail groove floor. "
             "Reduce harness_label.font_size or shorten the label text."
         )
 
