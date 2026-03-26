@@ -15,6 +15,13 @@ from cadquery import exporters
 
 PROFILE_FILE_NAME = "toy_profiles.json"
 CONFIG_FILE_NAME = "build_config.json"
+CLINCHER_LABEL_DEPTH_MM = 0.8
+CLINCHER_LABEL_TOP_FACE_HEIGHT_SCALE = 0.24
+CLINCHER_LABEL_TOP_FACE_WIDTH_SCALE = 0.34
+CLINCHER_LABEL_TOP_FACE_Y_OFFSET_RATIO = 0.28
+CLINCHER_LABEL_BACKER_MARGIN_MM = 0.6
+CLINCHER_LABEL_BACKER_FACE_INSET_MM = 0.10
+CLINCHER_LABEL_MIN_SOLID_VOLUME_MM3 = 1e-4
 CLINCHER_STYLES = ("organic_buttress", "legacy_rectangular")
 PART_EXPORT_ORDER = (
     "harness_plate",
@@ -435,6 +442,7 @@ class ToyProfile:
     shaft_diameter: float
     shaft_height: float
     total_height: float
+    opening_diameter: float | None = None
     build_overrides: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -451,6 +459,8 @@ class ToyProfile:
     def validate(self) -> None:
         if self.base_diameter <= 0 or self.neck_diameter <= 0 or self.shaft_diameter <= 0:
             raise ValueError(f"Profile {self.name} has a non-positive diameter.")
+        if self.opening_diameter is not None and self.opening_diameter <= 0:
+            raise ValueError(f"Profile {self.name} opening_diameter must be positive when set.")
         if self.total_height <= self.shaft_height:
             raise ValueError(
                 f"Profile {self.name} total_height must be above shaft_height."
@@ -459,6 +469,12 @@ class ToyProfile:
             raise ValueError(
                 f"Profile {self.name} neck_height must be above straight_height."
             )
+
+    @property
+    def resolved_opening_diameter(self) -> float:
+        if self.opening_diameter is not None:
+            return self.opening_diameter
+        return self.neck_diameter
 
     def build_lathe_profile(
         self,
@@ -701,6 +717,29 @@ def build_vac_u_lock_stem_shaft(config: BuildConfig) -> cq.Workplane:
 def slugify(value: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
     return slug or "profile"
+
+
+def format_mm_value(value: float) -> str:
+    rounded = round(value, 1)
+    if math.isclose(rounded, round(rounded), abs_tol=1e-9):
+        return str(int(round(rounded)))
+    return f"{rounded:.1f}".rstrip("0").rstrip(".")
+
+
+def clincher_opening_text(profile: ToyProfile) -> str:
+    return format_mm_value(profile.resolved_opening_diameter)
+
+
+def clincher_opening_token(profile: ToyProfile) -> str:
+    return f"{clincher_opening_text(profile).replace('.', 'p')}mm"
+
+
+def export_part_file_stem(profile_name: str, part_name: str, profile: ToyProfile) -> str:
+    if part_name == "clincher_bottom_cradle":
+        return f"{profile_name}_clincher_bottom_{clincher_opening_token(profile)}"
+    if part_name == "clincher_top_lock":
+        return f"{profile_name}_clincher_top_{clincher_opening_token(profile)}"
+    return f"{profile_name}_{part_name}"
 
 
 def load_json_file(path: Path) -> dict[str, Any]:
@@ -1325,6 +1364,174 @@ def split_clincher(
     return bottom, top
 
 
+def select_clincher_size_label_top_face(
+    part: cq.Workplane,
+    config: BuildConfig,
+) -> tuple[cq.Vector, cq.BoundBox] | None:
+    candidates: list[tuple[float, float, cq.Vector, cq.BoundBox]] = []
+    for face in part.faces().vals():
+        box = face.BoundingBox()
+        if abs(box.zmax - box.zmin) >= 1e-6:
+            continue
+        if box.xmax <= 0 or box.xmin >= 0:
+            continue
+
+        center = face.Center()
+        try:
+            normal = face.normalAt(center)
+        except Exception:
+            continue
+
+        if normal.z <= 0.9:
+            continue
+        if not math.isclose(center.z, config.harness.floor_z, abs_tol=1e-6):
+            continue
+
+        candidates.append((-face.Area(), abs(center.x), center, box))
+
+    if not candidates:
+        return None
+
+    _, _, center, box = min(candidates, key=lambda item: (item[0], item[1]))
+    return center, box
+
+
+def nontrivial_solids(
+    workplane: cq.Workplane,
+    *,
+    min_volume: float = CLINCHER_LABEL_MIN_SOLID_VOLUME_MM3,
+) -> list[cq.Shape]:
+    return [solid for solid in workplane.solids().vals() if solid.Volume() > min_volume]
+
+
+def build_clincher_size_label_solid(
+    part: cq.Workplane,
+    profile: ToyProfile,
+    config: BuildConfig,
+) -> cq.Workplane | None:
+    face_contact_depth = min(
+        CLINCHER_LABEL_DEPTH_MM,
+        max(0.35, (config.harness.floor_z * 0.45)),
+    )
+    label_face = select_clincher_size_label_top_face(part, config)
+    if label_face is None:
+        return None
+
+    label_face_center, label_face_box = label_face
+    target_z = label_face_box.zmax
+    face_height = label_face_box.ymax - label_face_box.ymin
+    away_from_split_direction = -1.0 if label_face_center.y < config.split_y else 1.0
+    label_center_y = label_face_center.y + (
+        away_from_split_direction * face_height * CLINCHER_LABEL_TOP_FACE_Y_OFFSET_RATIO
+    )
+    font_size = min(
+        face_height * CLINCHER_LABEL_TOP_FACE_HEIGHT_SCALE,
+        (label_face_box.xmax - label_face_box.xmin) * CLINCHER_LABEL_TOP_FACE_WIDTH_SCALE,
+    )
+    text_plane = cq.Plane(
+        origin=(
+            label_face_center.x,
+            label_center_y,
+            target_z,
+        ),
+        xDir=(1.0, 0.0, 0.0),
+        normal=(0.0, 0.0, 1.0),
+    )
+    text_solid = (
+        cq.Workplane(text_plane)
+        .text(
+            clincher_opening_text(profile),
+            font_size,
+            face_contact_depth,
+            combine=False,
+            font="Arial",
+            kind="bold",
+            halign="center",
+            valign="center",
+        )
+        .translate((0.0, 0.0, -face_contact_depth))
+    )
+    text_box = text_solid.val().BoundingBox()
+    backer_face_inset = min(CLINCHER_LABEL_BACKER_FACE_INSET_MM, face_contact_depth * 0.3)
+    backer_thickness = max(face_contact_depth - backer_face_inset, face_contact_depth * 0.6)
+    backer = (
+        cq.Workplane("XY")
+        .box(
+            (text_box.xmax - text_box.xmin) + CLINCHER_LABEL_BACKER_MARGIN_MM,
+            (text_box.ymax - text_box.ymin) + CLINCHER_LABEL_BACKER_MARGIN_MM,
+            backer_thickness,
+        )
+        .translate(
+            (
+                (text_box.xmin + text_box.xmax) / 2.0,
+                (text_box.ymin + text_box.ymax) / 2.0,
+                target_z - backer_face_inset - (backer_thickness / 2.0),
+            )
+        )
+    )
+    return text_solid.union(backer)
+
+
+def build_clincher_with_size_insert(
+    part: cq.Workplane,
+    profile: ToyProfile,
+    config: BuildConfig,
+) -> cq.Workplane:
+    label_solid = build_clincher_size_label_solid(part, profile, config)
+    if label_solid is None:
+        return part
+
+    base = part.cut(label_solid)
+    insert = label_solid.intersect(part)
+    base_solids = sorted(
+        nontrivial_solids(base),
+        key=lambda solid: solid.Volume(),
+        reverse=True,
+    )
+    if not base_solids:
+        raise ValueError("Clincher size label cut removed the entire base body.")
+    insert_solids = sorted(
+        nontrivial_solids(insert),
+        key=lambda solid: solid.Volume(),
+        reverse=True,
+    )
+    if not insert_solids:
+        raise ValueError("Clincher size label did not produce an insert body inside the clincher.")
+
+    cleaned_base = cq.Workplane(obj=base_solids[0])
+    cleaned_insert = cq.Workplane(obj=insert_solids[0])
+    residual_insert_fragments: list[cq.Shape] = []
+    for fragment in insert_solids[1:]:
+        candidate_insert = cleaned_insert.union(cq.Workplane(obj=fragment))
+        if len(nontrivial_solids(candidate_insert)) == 1:
+            cleaned_insert = candidate_insert
+            continue
+        residual_insert_fragments.append(fragment)
+
+    if residual_insert_fragments:
+        raise ValueError(
+            "Clincher size insert produced detached insert fragments that could not be merged."
+        )
+
+    residual_fragments: list[cq.Shape] = []
+    for fragment in base_solids[1:]:
+        candidate_insert = cleaned_insert.union(cq.Workplane(obj=fragment))
+        if len(nontrivial_solids(candidate_insert)) == 1:
+            cleaned_insert = candidate_insert
+            continue
+        residual_fragments.append(fragment)
+
+    if residual_fragments:
+        raise ValueError(
+            "Clincher size label left detached base fragments that could not be merged into the insert body."
+        )
+
+    if len(nontrivial_solids(cleaned_base)) != 1 or len(nontrivial_solids(cleaned_insert)) != 1:
+        raise ValueError("Clincher size insert export must resolve to exactly two solids.")
+
+    return cq.Workplane(obj=cq.Compound.makeCompound([cleaned_base.val(), cleaned_insert.val()]))
+
+
 def build_parts(
     profile: ToyProfile,
     config: BuildConfig,
@@ -1336,6 +1543,16 @@ def build_parts(
     toy_cutter = build_mock_toy_cutter(profile, config)
     full_clincher = build_full_clincher(profile, config, toy_cutter, clincher_style)
     clincher_bottom_cradle, clincher_top_lock = split_clincher(full_clincher, config)
+    clincher_bottom_cradle = build_clincher_with_size_insert(
+        clincher_bottom_cradle,
+        profile,
+        config,
+    )
+    clincher_top_lock = build_clincher_with_size_insert(
+        clincher_top_lock,
+        profile,
+        config,
+    )
 
     return {
         "harness_plate": harness_plate,
@@ -1377,6 +1594,7 @@ def export_parts(
     *,
     output_dir: Path,
     profile_name: str,
+    profile: ToyProfile,
     formats: Sequence[str],
 ) -> list[Path]:
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1384,7 +1602,7 @@ def export_parts(
 
     for part_name, part in parts.items():
         for fmt in formats:
-            output_path = output_dir / f"{profile_name}_{part_name}.{fmt}"
+            output_path = output_dir / f"{export_part_file_stem(profile_name, part_name, profile)}.{fmt}"
             exporters.export(part, str(output_path), exportType=fmt.upper())
             output_paths.append(output_path)
 
@@ -1654,7 +1872,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--formats",
         nargs="+",
         default=["step"],
-        choices=("step", "stl"),
+        choices=("step", "stl", "3mf"),
         help="Part mesh/solid export formats.",
     )
     parser.add_argument(
@@ -1707,6 +1925,7 @@ def export_single_style_build(
         selected_parts,
         output_dir=output_dir,
         profile_name=slugify(profile.name),
+        profile=profile,
         formats=formats,
     )
     if preview_svg:
