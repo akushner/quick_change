@@ -26,11 +26,13 @@ TEXT_INSERT_FONT = "Arial"
 HARNESS_LABEL_CENTER_Y_RATIO = 5.0 / 6.0
 HARNESS_LABEL_LINE_SPACING_RATIO = 1.12
 HARNESS_LABEL_BOUNDARY_MARGIN_MM = 1.0
-HARNESS_LABEL_HIDDEN_CAP_MM = 0.30
-HARNESS_LABEL_LINE_SPINE_HEIGHT_MM = 0.8
-HARNESS_LABEL_GLYPH_CONNECTOR_WIDTH_MM = 0.8
-HARNESS_LABEL_GLYPH_CONNECTOR_OVERLAP_MM = 0.35
-HARNESS_LABEL_SPINE_WIDTH_MM = 1.2
+HARNESS_LABEL_FONT_KIND = "regular"
+HARNESS_LABEL_HIDDEN_BRIDGE_DEPTH_MM = 0.20
+HARNESS_LABEL_GLYPH_BRIDGE_BOTTOM_INSET_MM = 0.05
+HARNESS_LABEL_GLYPH_BRIDGE_HEIGHT_MM = 0.45
+HARNESS_LABEL_GLYPH_BRIDGE_WIDTH_MM = 0.8
+HARNESS_LABEL_GLYPH_BRIDGE_OVERLAP_MM = 0.20
+HARNESS_LABEL_INTERLINE_BRIDGE_WIDTH_MM = 0.6
 CLINCHER_STYLES = ("organic_buttress", "legacy_rectangular")
 PART_EXPORT_ORDER = (
     "harness_plate",
@@ -1623,6 +1625,8 @@ def build_text_glyph_solids(
     target_z: float,
     font_size: float,
     depth: float,
+    font: str = TEXT_INSERT_FONT,
+    font_kind: str = "bold",
 ) -> cq.Workplane:
     base_plane = cq.Plane(
         origin=(center_x, center_y, target_z - depth),
@@ -1633,8 +1637,8 @@ def build_text_glyph_solids(
         text,
         font_size,
         0.0,
-        font=TEXT_INSERT_FONT,
-        kind="bold",
+        font=font,
+        kind=font_kind,
         halign="center",
         valign="center",
         position=base_plane,
@@ -1676,6 +1680,62 @@ def build_hidden_label_bar(
                 target_z - surface_cap - (hidden_depth / 2.0),
             )
         )
+    )
+
+
+def line_gap_intervals(
+    glyph_boxes: Sequence[cq.BoundBox],
+) -> list[tuple[float, float]]:
+    return [
+        (left.xmax, right.xmin)
+        for left, right in zip(glyph_boxes, glyph_boxes[1:])
+        if (right.xmin - left.xmax) > 1e-6
+    ]
+
+
+def widest_interval_intersection(
+    intervals_a: Sequence[tuple[float, float]],
+    intervals_b: Sequence[tuple[float, float]],
+) -> tuple[float, float] | None:
+    intersections = []
+    for a_min, a_max in intervals_a:
+        for b_min, b_max in intervals_b:
+            overlap_min = max(a_min, b_min)
+            overlap_max = min(a_max, b_max)
+            if (overlap_max - overlap_min) > 1e-6:
+                intersections.append((overlap_min, overlap_max))
+    if not intersections:
+        return None
+    return max(intersections, key=lambda interval: interval[1] - interval[0])
+
+
+def glyph_bridge_anchor_interval(
+    glyph_solid: cq.Workplane,
+    *,
+    bridge_center_y: float,
+    bridge_height: float,
+    target_z: float,
+    hidden_depth: float,
+    surface_cap: float,
+) -> tuple[float, float] | None:
+    glyph_box = glyph_solid.val().BoundingBox()
+    probe = build_hidden_label_bar(
+        center_x=(glyph_box.xmin + glyph_box.xmax) / 2.0,
+        center_y=bridge_center_y,
+        width=(glyph_box.xmax - glyph_box.xmin) + 0.2,
+        height=bridge_height,
+        target_z=target_z,
+        hidden_depth=hidden_depth,
+        surface_cap=surface_cap,
+    )
+    contact = glyph_solid.intersect(probe)
+    contact_solids = contact.solids().vals()
+    if not contact_solids:
+        return None
+    contact_boxes = [solid.BoundingBox() for solid in contact_solids]
+    return (
+        min(box.xmin for box in contact_boxes),
+        max(box.xmax for box in contact_boxes),
     )
 
 
@@ -1737,14 +1797,16 @@ def build_harness_label_solid(
     resolved_lines = [line.strip() for line in label_lines if line.strip()]
     total_height = (len(resolved_lines) - 1) * line_spacing
     target_z = label_face_box.zmax
-    surface_cap = min(HARNESS_LABEL_HIDDEN_CAP_MM, label.depth * 0.45)
-    hidden_depth = label.depth - surface_cap
+    hidden_depth = min(HARNESS_LABEL_HIDDEN_BRIDGE_DEPTH_MM, label.depth * 0.30)
+    surface_cap = label.depth - hidden_depth
     if surface_cap <= 0 or surface_cap >= label.depth:
         raise ValueError("Harness label hidden cap must stay between zero and the label depth.")
     if hidden_depth <= 0:
         raise ValueError("Harness label hidden connector depth must remain positive.")
 
-    line_spine_boxes: list[cq.BoundBox] = []
+    line_bridge_heights: list[float] = []
+    line_bridge_y_values: list[float] = []
+    line_gap_sets: list[list[tuple[float, float]]] = []
     label_solid: cq.Workplane | None = None
     for index, line in enumerate(resolved_lines):
         y_offset = (total_height / 2.0) - (index * line_spacing)
@@ -1756,84 +1818,116 @@ def build_harness_label_solid(
             target_z=target_z,
             font_size=label.font_size,
             depth=label.depth,
+            font_kind=HARNESS_LABEL_FONT_KIND,
         )
         glyph_boxes = [glyph_solid.val().BoundingBox() for glyph_solid in glyph_solids]
-        line_xmin = min(box.xmin for box in glyph_boxes)
-        line_xmax = max(box.xmax for box in glyph_boxes)
         line_ymin = min(box.ymin for box in glyph_boxes)
         line_ymax = max(box.ymax for box in glyph_boxes)
-        line_spine_height = min(
-            HARNESS_LABEL_LINE_SPINE_HEIGHT_MM,
-            max(0.45, (line_ymax - line_ymin) * 0.12),
+        bridge_height = min(
+            HARNESS_LABEL_GLYPH_BRIDGE_HEIGHT_MM,
+            max(0.35, (line_ymax - line_ymin) * 0.08),
         )
-        line_spine_center_y = line_ymin + (line_spine_height / 2.0) + min(
-            0.35,
-            (line_ymax - line_ymin) * 0.08,
+        line_bridge_heights.append(bridge_height)
+        bridge_center_y = line_ymin + HARNESS_LABEL_GLYPH_BRIDGE_BOTTOM_INSET_MM + (
+            bridge_height / 2.0
         )
-        line_spine = build_hidden_label_bar(
-            center_x=(line_xmin + line_xmax) / 2.0,
-            center_y=line_spine_center_y,
-            width=(line_xmax - line_xmin) + HARNESS_LABEL_GLYPH_CONNECTOR_WIDTH_MM,
-            height=line_spine_height,
-            target_z=target_z,
-            hidden_depth=hidden_depth,
-            surface_cap=surface_cap,
-        )
-        line_spine_boxes.append(line_spine.val().BoundingBox())
-        line_insert = line_spine
-        for glyph_solid, glyph_box in zip(glyph_solids, glyph_boxes):
-            glyph_width = glyph_box.xmax - glyph_box.xmin
-            glyph_height = glyph_box.ymax - glyph_box.ymin
-            connector_width = min(
-                HARNESS_LABEL_GLYPH_CONNECTOR_WIDTH_MM,
-                max(0.45, glyph_width * 0.35),
-            )
-            if glyph_width <= connector_width + 0.2:
-                connector_center_x = (glyph_box.xmin + glyph_box.xmax) / 2.0
-            else:
-                connector_center_x = glyph_box.xmin + (connector_width / 2.0) + min(
-                    0.20,
-                    (glyph_width - connector_width) * 0.20,
-                )
-            glyph_contact_y = glyph_box.ymin + min(
-                HARNESS_LABEL_GLYPH_CONNECTOR_OVERLAP_MM,
-                max(0.18, glyph_height * 0.18),
-            )
-            connector_center_y = (line_spine_center_y + glyph_contact_y) / 2.0
-            connector_height = max(
-                line_spine_height,
-                abs(glyph_contact_y - line_spine_center_y) + line_spine_height,
-            )
-            # Keep bridges fully below the visible top surface so the slicer
-            # preserves the font counters while the insert stays one body.
-            glyph_connector = build_hidden_label_bar(
-                center_x=connector_center_x,
-                center_y=connector_center_y,
-                width=connector_width,
-                height=connector_height,
+        line_bridge_y_values.append(bridge_center_y)
+        line_gap_sets.append(line_gap_intervals(glyph_boxes))
+
+        line_insert: cq.Workplane | None = None
+        for glyph_solid in glyph_solids:
+            line_insert = glyph_solid if line_insert is None else line_insert.union(glyph_solid)
+        assert line_insert is not None
+
+        for left_glyph, right_glyph in zip(glyph_solids, glyph_solids[1:]):
+            pair_bridge_center_y = bridge_center_y
+            left_interval = glyph_bridge_anchor_interval(
+                left_glyph,
+                bridge_center_y=pair_bridge_center_y,
+                bridge_height=bridge_height,
                 target_z=target_z,
                 hidden_depth=hidden_depth,
                 surface_cap=surface_cap,
             )
-            line_insert = line_insert.union(glyph_solid).union(glyph_connector)
+            right_interval = glyph_bridge_anchor_interval(
+                right_glyph,
+                bridge_center_y=pair_bridge_center_y,
+                bridge_height=bridge_height,
+                target_z=target_z,
+                hidden_depth=hidden_depth,
+                surface_cap=surface_cap,
+            )
+            if left_interval is None or right_interval is None:
+                left_box = left_glyph.val().BoundingBox()
+                right_box = right_glyph.val().BoundingBox()
+                pair_bridge_center_y = (
+                    max(left_box.ymin, right_box.ymin)
+                    + HARNESS_LABEL_GLYPH_BRIDGE_BOTTOM_INSET_MM
+                    + (bridge_height / 2.0)
+                )
+                left_interval = glyph_bridge_anchor_interval(
+                    left_glyph,
+                    bridge_center_y=pair_bridge_center_y,
+                    bridge_height=bridge_height,
+                    target_z=target_z,
+                    hidden_depth=hidden_depth,
+                    surface_cap=surface_cap,
+                )
+                right_interval = glyph_bridge_anchor_interval(
+                    right_glyph,
+                    bridge_center_y=pair_bridge_center_y,
+                    bridge_height=bridge_height,
+                    target_z=target_z,
+                    hidden_depth=hidden_depth,
+                    surface_cap=surface_cap,
+                )
+                if left_interval is None or right_interval is None:
+                    continue
+            left_anchor_x = left_interval[1]
+            right_anchor_x = right_interval[0]
+            bridge = build_hidden_label_bar(
+                center_x=(left_anchor_x + right_anchor_x) / 2.0,
+                center_y=pair_bridge_center_y,
+                width=max(
+                    HARNESS_LABEL_GLYPH_BRIDGE_WIDTH_MM,
+                    (right_anchor_x - left_anchor_x)
+                    + (2.0 * HARNESS_LABEL_GLYPH_BRIDGE_OVERLAP_MM),
+                ),
+                height=bridge_height,
+                target_z=target_z,
+                hidden_depth=hidden_depth,
+                surface_cap=surface_cap,
+            )
+            line_insert = line_insert.union(bridge)
         label_solid = line_insert if label_solid is None else label_solid.union(line_insert)
 
-    if label_solid is None or not line_spine_boxes:
+    if label_solid is None or not line_gap_sets:
         return None
 
-    if len(line_spine_boxes) > 1:
-        min_y = min(box.ymin for box in line_spine_boxes)
-        max_y = max(box.ymax for box in line_spine_boxes)
-        spine = build_hidden_label_bar(
-            center_x=0.0,
-            center_y=(min_y + max_y) / 2.0,
-            width=HARNESS_LABEL_SPINE_WIDTH_MM,
-            height=max_y - min_y,
-            target_z=target_z,
-            hidden_depth=hidden_depth,
-            surface_cap=surface_cap,
+    if len(line_gap_sets) > 1:
+        shared_gap = widest_interval_intersection(line_gap_sets[0], line_gap_sets[1])
+        interline_center_x = 0.0
+        interline_width = HARNESS_LABEL_INTERLINE_BRIDGE_WIDTH_MM
+        if shared_gap is not None:
+            interline_center_x = (shared_gap[0] + shared_gap[1]) / 2.0
+            interline_width = min(
+                HARNESS_LABEL_INTERLINE_BRIDGE_WIDTH_MM,
+                shared_gap[1] - shared_gap[0],
+            )
+        label_solid = label_solid.union(
+            build_hidden_label_bar(
+                center_x=interline_center_x,
+                center_y=(line_bridge_y_values[0] + line_bridge_y_values[1]) / 2.0,
+                width=interline_width,
+                height=(
+                    abs(line_bridge_y_values[0] - line_bridge_y_values[1])
+                    + max(line_bridge_heights)
+                ),
+                target_z=target_z,
+                hidden_depth=hidden_depth,
+                surface_cap=surface_cap,
+            )
         )
-        label_solid = label_solid.union(spine)
 
     label_box = label_solid.val().BoundingBox()
     y_shift = 0.0
