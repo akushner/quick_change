@@ -1,0 +1,7 @@
+Bambu Lab A1 0.4 nozzle, bed 256 x 256 mm, 0.20mm Standard @BBL A1, one filament per plate
+    plate      bed   time  plastic  parts
+1   Fit test   16%   1h26     54 g  fit_test_track fit_test_key_tight fit_test_key_nom fit_test_key_loose
+2   Slate      15%   1h21     50 g  harness_plate
+3   Teal       12%   2h30     73 g  clincher_bottom_cradle clincher_top_lock
+4   Amber       9%   1h24     41 g  vac_u_lock_adapter
+    all 4            6h43    218 g  

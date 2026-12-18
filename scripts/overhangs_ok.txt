@@ -1,0 +1,4 @@
+# Reviewed overhang faces accepted by human/DFM review.
+# Format: part<TAB>x y z<TAB>reason
+harness_plate	0.0 75.7 2.6	Concept 2 cantilever underside (2.6 mm floor recess; printed with build-plate breakaway support in printing.py)
+fit_test_track	0.0 75.7 2.6	Concept 2 cantilever underside on fit-test coupon (printed with build-plate breakaway support in printing.py)

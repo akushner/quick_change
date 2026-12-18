@@ -1,9 +1,9 @@
 {
   "harness": {
-    "length": 125.0,
+    "length": 128.0,
     "floor_z": 5.0,
     "wall_top_z": 10.0,
-    "boss_top_z": 15.0,
+    "boss_top_z": 10.0,
     "bottom_width": 60.0,
     "top_width": 80.0,
     "rail_width": 7.5,
@@ -11,27 +11,47 @@
     "track_start_y": 7.5,
     "boss_length": 15.0,
     "pin_hole_diameter": 6.2,
+    "pin_hole_y": 117.5,
     "pin_hole_z": 9.0,
+    "pin_boss_enabled": false,
     "slot_width": 2.5,
     "slot_length": 25.0,
     "slot_outer_offset": 2.5,
     "slot_margin_y": 10.0,
+    "upper_slot_center_y": 87.5,
     "corner_fillet_radius": 3.0,
     "top_fillet_radius": 2.0
+  },
+  "harness_latch": {
+    "enabled": true,
+    "beam_root_y": 72.0,
+    "beam_width": 16.0,
+    "beam_thickness": 2.4,
+    "slot_gap": 1.2,
+    "catch_clearance_y": 0.25,
+    "catch_height": 2.4,
+    "catch_flat_length": 0.9,
+    "ramp_length": 4.3,
+    "undercut_x": 0.15,
+    "pad_width": 20.0,
+    "pad_scallop_gap": 1.2,
+    "pad_end_inset": 0.8
   },
   "harness_o_ring_boss": {
     "enabled": true,
     "boss_width": 8.0,
     "boss_length": 15.0,
-    "top_z_offset": -2.0,
+    "top_z_offset": -2.05,
     "fillet_radius": 2.0,
+    "bottom_fillet": false,
     "groove_diameter": 4.0,
     "groove_depth": 4.0,
     "groove_center_offset_x": 3.0
   },
   "adapter": {
     "side_clearance": 0.20,
-    "pin_gap": 2.0
+    "pin_gap": 2.0,
+    "z_clearance": 0.10
   },
   "clincher": {
     "style": "organic_buttress",
