@@ -1,0 +1,252 @@
+{
+  "commands": [
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "thickness",
+        "expression": "3.175",
+        "unit": "mm",
+        "comment": "Template thickness, 1/8 in (Aaron)"
+      }
+    },
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "bottom_w",
+        "expression": "66.675",
+        "unit": "mm",
+        "comment": "Bottom edge, 2 5/8 in (sketch)"
+      }
+    },
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "top_w",
+        "expression": "117.38",
+        "unit": "mm",
+        "comment": "Top edge, derived 4.621 in (bottom + 2x long-edge + chamfer projections)"
+      }
+    },
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "overall_h",
+        "expression": "85.247",
+        "unit": "mm",
+        "comment": "Overall height, derived 3.356 in"
+      }
+    },
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "vert_seg",
+        "expression": "15.875",
+        "unit": "mm",
+        "comment": "Upper vertical segment, 5/8 in (sketch)"
+      }
+    },
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "long_edge_len",
+        "expression": "57.15",
+        "unit": "mm",
+        "comment": "Long slanted edge, 2 1/4 in (sketch)"
+      }
+    },
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "chamfer_len",
+        "expression": "19.05",
+        "unit": "mm",
+        "comment": "Lower chamfer, 3/4 in (sketch), at 45 deg"
+      }
+    },
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "long_angle_deg",
+        "expression": "12.0",
+        "unit": "mm",
+        "comment": "Long edge angle from vertical, deg (sketch-measured, symmetric; see generator)"
+      }
+    },
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "hole_d",
+        "expression": "1.587",
+        "unit": "mm",
+        "comment": "Marking hole diameter, 1/16 in (Aaron)"
+      }
+    },
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "hole_top_x",
+        "expression": "33.242",
+        "unit": "mm",
+        "comment": "Top hole |x| from centre, 3/4 in perpendicular from long edge (Aaron, corrected 2026-11-05)"
+      }
+    },
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "hole_top_y",
+        "expression": "41.275",
+        "unit": "mm",
+        "comment": "Top hole y above bottom edge, 1 5/8 in (Aaron)"
+      }
+    },
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "hole_low_x",
+        "expression": "35.685",
+        "unit": "mm",
+        "comment": "Lower hole |x| from centre, 1/2 in perpendicular from long edge (Aaron)"
+      }
+    },
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "hole_low_y",
+        "expression": "22.225",
+        "unit": "mm",
+        "comment": "Lower hole y above bottom edge, 7/8 in (Aaron)"
+      }
+    },
+    {
+      "command": "sketch.create",
+      "params": {
+        "name": "sk_outline",
+        "plane": "XY"
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            -58.69,
+            85.247
+          ],
+          [
+            -58.69,
+            69.372
+          ],
+          [
+            -46.808,
+            13.47
+          ],
+          [
+            -33.337,
+            0.0
+          ],
+          [
+            33.337,
+            0.0
+          ],
+          [
+            46.808,
+            13.47
+          ],
+          [
+            58.69,
+            69.372
+          ],
+          [
+            58.69,
+            85.247
+          ]
+        ],
+        "closed": true
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "solid.extrude",
+      "params": {
+        "operation": "new",
+        "distance": "thickness",
+        "name": "Template plate"
+      }
+    },
+    {
+      "command": "sketch.create",
+      "params": {
+        "name": "sk_holes",
+        "plane": "XY"
+      }
+    },
+    {
+      "command": "sketch.circle.center",
+      "params": {
+        "center": [
+          -33.242,
+          41.275
+        ],
+        "diameter": 1.587
+      }
+    },
+    {
+      "command": "sketch.circle.center",
+      "params": {
+        "center": [
+          33.242,
+          41.275
+        ],
+        "diameter": 1.587
+      }
+    },
+    {
+      "command": "sketch.circle.center",
+      "params": {
+        "center": [
+          -35.685,
+          22.225
+        ],
+        "diameter": 1.587
+      }
+    },
+    {
+      "command": "sketch.circle.center",
+      "params": {
+        "center": [
+          35.685,
+          22.225
+        ],
+        "diameter": 1.587
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "solid.extrude",
+      "params": {
+        "operation": "cut",
+        "through_all": true,
+        "direction": "positive",
+        "name": "Marking holes"
+      }
+    },
+    {
+      "command": "timeline.group",
+      "params": {
+        "features": [
+          "sk_outline",
+          "Template plate",
+          "sk_holes",
+          "Marking holes"
+        ],
+        "name": "Template"
+      }
+    }
+  ]
+}
